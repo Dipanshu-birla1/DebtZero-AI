@@ -46,11 +46,21 @@ jobs:
         run: npm run test:coverage
 
       - name: SonarQube Cloud analysis
+        id: sonar_scan
+        continue-on-error: true
         uses: SonarSource/sonarqube-scan-action@v9.0.0
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
-      - name: Retrieve SonarQube findings
+      - name: Retrieve SonarQube findings and Quality Gate conditions
+        if: always()
         run: npm run sonar:report
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_PULL_REQUEST: ${{ github.event.pull_request.number || '' }}
+
+      - name: Enforce SonarQube scanner execution
+        if: always() && steps.sonar_scan.outcome != 'success'
+        run: |
+          echo "SonarQube scanner outcome: ${{ steps.sonar_scan.outcome }}"
+          exit 1

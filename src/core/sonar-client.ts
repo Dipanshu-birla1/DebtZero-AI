@@ -38,6 +38,7 @@ export interface SonarClientOptions {
   fetcher?: typeof fetch;
   pageSize?: number;
   maxPages?: number;
+  pullRequest?: string;
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -170,20 +171,27 @@ async function fetchIssues(
   > & {
     pageSize: number;
     maxPages: number;
+    pullRequest?: string;
   }
 ): Promise<{ total: number; issues: SonarIssue[] }> {
   const issues: SonarIssue[] = [];
   let total = 0;
 
   for (let page = 1; page <= options.maxPages; page++) {
+    const parameters = new URLSearchParams({
+      componentKeys: projectKey,
+      resolved: "false",
+      ps: String(options.pageSize),
+      p: String(page)
+    });
+
+    if (options.pullRequest) {
+      parameters.set("pullRequest", options.pullRequest);
+    }
+
     const response = await requestJson(
       "issues/search",
-      new URLSearchParams({
-        componentKeys: projectKey,
-        resolved: "false",
-        ps: String(options.pageSize),
-        p: String(page)
-      }),
+      parameters,
       options
     );
 
@@ -232,14 +240,20 @@ export async function fetchSonarReport(
     host: clientOptions.host ?? "https://sonarcloud.io",
     fetcher: clientOptions.fetcher ?? globalThis.fetch,
     pageSize: clientOptions.pageSize ?? 100,
-    maxPages: clientOptions.maxPages ?? 5
+    maxPages: clientOptions.maxPages ?? 5,
+    ...(clientOptions.pullRequest
+      ? { pullRequest: clientOptions.pullRequest }
+      : {})
   };
 
   const [gateResponse, issueResult] = await Promise.all([
     requestJson(
       "qualitygates/project_status",
       new URLSearchParams({
-        projectKey: normalizedProjectKey
+        projectKey: normalizedProjectKey,
+        ...(clientOptions.pullRequest
+          ? { pullRequest: clientOptions.pullRequest }
+          : {})
       }),
       options
     ),
@@ -286,6 +300,9 @@ export async function fetchSonarReport(
     issuesTruncated: issueResult.total > issueResult.issues.length,
     severityCounts,
     dashboardUrl:
-      `https://sonarcloud.io/project/overview?id=${encodeURIComponent(normalizedProjectKey)}`
+      `https://sonarcloud.io/project/overview?id=${encodeURIComponent(normalizedProjectKey)}` +
+      (clientOptions.pullRequest
+        ? `&pullRequest=${encodeURIComponent(clientOptions.pullRequest)}`
+        : "")
   };
 }

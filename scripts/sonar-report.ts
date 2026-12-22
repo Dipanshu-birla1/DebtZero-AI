@@ -12,7 +12,8 @@ async function main(): Promise<void> {
   );
 
   const { projectKey } = parseSonarProjectProperties(configuration);
-  const report = await fetchSonarReport(projectKey);
+  const pullRequest = process.env.SONAR_PULL_REQUEST?.trim() || undefined;
+  const report = await fetchSonarReport(projectKey, { pullRequest });
 
   const directory = path.join(
     process.cwd(),
@@ -33,11 +34,18 @@ async function main(): Promise<void> {
   console.log(JSON.stringify({
     projectKey: report.projectKey,
     qualityGate: report.qualityGate.status,
+    failedConditions: report.qualityGate.conditions.filter(
+      condition => condition.status !== "OK"
+    ),
     issueCount: report.issueCount,
     severityCounts: report.severityCounts,
     dashboardUrl: report.dashboardUrl,
     evidenceFile: `.debtzero/sonar/${filename}`
   }, null, 2));
+
+  if (report.qualityGate.status !== "OK") {
+    process.exitCode = 1;
+  }
 }
 
 main().catch((error: unknown) => {

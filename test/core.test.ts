@@ -850,3 +850,47 @@ test("resumes a persisted Omega workflow without replaying a completed tool", as
     await rm(root, { recursive: true, force: true });
   }
 });
+
+
+test("scopes Sonar quality gate and issue queries to a pull request", async () => {
+  const requestedUrls: URL[] = [];
+
+  const fetcher: typeof fetch = async input => {
+    const url = new URL(String(input));
+    requestedUrls.push(url);
+
+    if (url.pathname.endsWith("qualitygates/project_status")) {
+      return jsonResponse({
+        projectStatus: {
+          status: "ERROR",
+          conditions: [{
+            metricKey: "new_coverage",
+            status: "ERROR",
+            actualValue: "62.5",
+            errorThreshold: "80"
+          }]
+        }
+      });
+    }
+
+    return jsonResponse({
+      total: 0,
+      issues: []
+    });
+  };
+
+  const report = await fetchSonarReport("sample-project", {
+    token: "test-token",
+    pullRequest: "17",
+    fetcher
+  });
+
+  assert.equal(report.qualityGate.status, "ERROR");
+  assert.equal(report.qualityGate.conditions[0].metric, "new_coverage");
+  assert.equal(report.qualityGate.conditions[0].actualValue, "62.5");
+  assert.equal(report.qualityGate.conditions[0].threshold, "80");
+  assert.ok(requestedUrls.every(url =>
+    url.searchParams.get("pullRequest") === "17"
+  ));
+  assert.match(report.dashboardUrl, /pullRequest=17/);
+});
