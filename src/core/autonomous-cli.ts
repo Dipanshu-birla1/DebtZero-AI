@@ -4,7 +4,7 @@ import {
   runAutonomousSession,
   type AutonomousSessionResult
 } from "./autonomous-session.js";
-import { runDebtZeroWorkflow } from "./omega-workflow.js";
+import type { runDebtZeroWorkflow } from "./omega-workflow.js";
 
 export interface AutonomousCliOptions {
   resumeSessionId?: string;
@@ -120,7 +120,8 @@ export async function runAutonomousCli(
   }
 
   const runSession = dependencies.runSession ?? runAutonomousSession;
-  const runWorkflow = dependencies.runWorkflow ?? runDebtZeroWorkflow;
+  const runWorkflow = dependencies.runWorkflow ??
+    (await import("./omega-workflow.js")).runDebtZeroWorkflow;
   const controller = new AbortController();
 
   const abort = () => controller.abort();
