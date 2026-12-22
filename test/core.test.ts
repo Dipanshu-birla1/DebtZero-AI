@@ -1,3 +1,7 @@
+import {
+  parseAutonomousArguments,
+  runAutonomousCli
+} from "../src/core/autonomous-cli.js";
 import { normalizeSonarHost } from "../src/core/sonar-client.js";
 import { runAutonomousSession } from "../src/core/autonomous-session.js";
 import { runRecoverableTirionRepair } from "../src/core/recoverable-tirion.js";
@@ -893,4 +897,982 @@ test("scopes Sonar quality gate and issue queries to a pull request", async () =
     url.searchParams.get("pullRequest") === "17"
   ));
   assert.match(report.dashboardUrl, /pullRequest=17/);
+});
+
+
+test("validates autonomous session identifiers and runtime limits", async () => {
+  const runCycle = async () => ({ status: "succeeded" });
+
+  await assert.rejects(
+    runAutonomousSession({ sessionId: "../outside", runCycle }),
+    /Session ID/
+  );
+  await assert.rejects(
+    runAutonomousSession({
+      sessionId: "too-long",
+      durationMs: 6 * 60 * 60 * 1000 + 1,
+      runCycle
+    }),
+    /durationMs/
+  );
+  await assert.rejects(
+    runAutonomousSession({
+      sessionId: "bad-interval-low",
+      intervalMs: 999,
+      runCycle
+    }),
+    /intervalMs/
+  );
+  await assert.rejects(
+    runAutonomousSession({
+      sessionId: "bad-interval-high",
+      intervalMs: 60 * 60 * 1000 + 1,
+      runCycle
+    }),
+    /intervalMs/
+  );
+  await assert.rejects(
+    runAutonomousSession({
+      sessionId: "bad-cycle-count",
+      maxCycles: 0,
+      runCycle
+    }),
+    /maxCycles/
+  );
+});
+
+test("distinguishes missing, invalid, existing and completed session checkpoints", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "debtzero-session-state-")
+  );
+  const sessions = path.join(root, ".debtzero", "sessions");
+  const runCycle = async () => ({ status: "succeeded" });
+
+  try {
+    await assert.rejects(
+      runAutonomousSession({
+        rootDirectory: root,
+        sessionId: "missing-resume",
+        resume: true,
+        runCycle
+      }),
+      /No saved autonomous session/
+    );
+
+    await mkdir(sessions, { recursive: true });
+    await writeFile(
+      path.join(sessions, "invalid-state.json"),
+      JSON.stringify({ sessionId: "invalid-state" })
+    );
+
+    await assert.rejects(
+      runAutonomousSession({
+        rootDirectory: root,
+        sessionId: "invalid-state",
+        resume: true,
+        runCycle
+      }),
+      /checkpoint is invalid/
+    );
+
+    await writeFile(
+      path.join(sessions, "completed-state.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        sessionId: "completed-state",
+        status: "completed",
+        deadlineAt: 10_000
+      })
+    );
+
+    await assert.rejects(
+      runAutonomousSession({
+        rootDirectory: root,
+        sessionId: "completed-state",
+        resume: true,
+        runCycle
+      }),
+      /already completed/
+    );
+
+    await writeFile(
+      path.join(sessions, "existing-state.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        sessionId: "existing-state",
+        status: "paused",
+        deadlineAt: 10_000
+      })
+    );
+
+    await assert.rejects(
+      runAutonomousSession({
+        rootDirectory: root,
+        sessionId: "existing-state",
+        runCycle
+      }),
+      /Session already exists/
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("rejects an active autonomous session lock", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "debtzero-session-lock-")
+  );
+  const sessions = path.join(root, ".debtzero", "sessions");
+
+  try {
+    await mkdir(sessions, { recursive: true });
+    await writeFile(
+      path.join(sessions, "active-session.lock"),
+      JSON.stringify({ pid: process.pid })
+    );
+
+    await assert.rejects(
+      runAutonomousSession({
+        rootDirectory: root,
+        sessionId: "active-session",
+        runCycle: async () => ({ status: "succeeded" })
+      }),
+      /already active in process/
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("reclaims a stale autonomous session lock", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "debtzero-session-stale-lock-")
+  );
+  const sessions = path.join(root, ".debtzero", "sessions");
+
+  try {
+    await mkdir(sessions, { recursive: true });
+    await writeFile(
+      path.join(sessions, "stale-session.lock"),
+      JSON.stringify({ pid: 2_147_483_647 })
+    );
+
+    const result = await runAutonomousSession({
+      rootDirectory: root,
+      sessionId: "stale-session",
+      durationMs: 10_000,
+      intervalMs: 1_000,
+      maxCycles: 1,
+      runCycle: async () => ({ status: "succeeded" })
+    });
+
+    assert.equal(result.status, "paused");
+    assert.equal(result.stopReason, "max-cycles-reached");
+    assert.equal(result.completedCycles, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("pauses before starting a cycle when the session is already aborted", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "debtzero-session-aborted-")
+  );
+  const controller = new AbortController();
+  controller.abort();
+  let cycleCalls = 0;
+
+  try {
+    const result = await runAutonomousSession({
+      rootDirectory: root,
+      sessionId: "pre-aborted",
+      signal: controller.signal,
+      runCycle: async () => {
+        cycleCalls++;
+        return { status: "succeeded" };
+      }
+    });
+
+    assert.equal(result.status, "paused");
+    assert.equal(result.stopReason, "interrupted");
+    assert.equal(result.completedCycles, 0);
+    assert.equal(cycleCalls, 0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("aborts during the real inter-cycle wait and persists the pause", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "debtzero-session-sleep-abort-")
+  );
+  const controller = new AbortController();
+
+  try {
+    const result = await runAutonomousSession({
+      rootDirectory: root,
+      sessionId: "sleep-aborted",
+      durationMs: 60_000,
+      intervalMs: 60_000,
+      signal: controller.signal,
+      runCycle: async () => {
+        setTimeout(() => controller.abort(), 20);
+        return { status: "succeeded" };
+      }
+    });
+
+    assert.equal(result.status, "paused");
+    assert.equal(result.stopReason, "interrupted");
+    assert.equal(result.completedCycles, 1);
+    assert.equal(result.activeCycle, null);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("continues to the next scheduled cycle after a successful wait", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "debtzero-session-cadence-")
+  );
+  let clock = 100_000;
+  let cycles = 0;
+  const seenRunIds: string[] = [];
+
+  try {
+    const result = await runAutonomousSession({
+      rootDirectory: root,
+      sessionId: "cadence-session",
+      durationMs: 10_000,
+      intervalMs: 1_000,
+      maxCycles: 2,
+      now: () => clock,
+      sleep: async milliseconds => {
+        clock += milliseconds;
+      },
+      runCycle: async runId => {
+        seenRunIds.push(runId);
+        cycles++;
+        return { status: "succeeded" };
+      }
+    });
+
+    assert.equal(result.status, "paused");
+    assert.equal(result.stopReason, "max-cycles-reached");
+    assert.equal(result.completedCycles, 2);
+    assert.equal(cycles, 2);
+    assert.deepEqual(seenRunIds, [
+      "session-cadence-session-cycle-1",
+      "session-cadence-session-cycle-2"
+    ]);
+    assert.equal(clock, 101_000);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("pauses on a non-success workflow result and filters event fields", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "debtzero-session-workflow-failed-")
+  );
+
+  try {
+    const result = await runAutonomousSession({
+      rootDirectory: root,
+      sessionId: "workflow-failed",
+      runCycle: async (_runId, onEvent) => {
+        await onEvent("plain-event");
+        await onEvent({
+          status: "running",
+          superstep: 2,
+          password: "must-not-be-written",
+          arbitrary: "must-not-be-written"
+        });
+        return { status: "failed" };
+      }
+    });
+
+    assert.equal(result.status, "paused");
+    assert.equal(result.stopReason, "workflow-failed");
+    assert.equal(result.activeCycle, 1);
+
+    const entries = (await readFile(
+      path.join(root, result.evidencePath),
+      "utf8"
+    )).trim().split("\n").map(line => JSON.parse(line) as {
+      type: string;
+      eventType?: string;
+      status?: string;
+      superstep?: number;
+      password?: string;
+      arbitrary?: string;
+    });
+
+    const primitiveEvent = entries.find(entry =>
+      entry.type === "omega.event" && entry.eventType === "string"
+    );
+    const safeEvent = entries.find(entry =>
+      entry.type === "omega.event" && entry.superstep === 2
+    );
+
+    assert.ok(primitiveEvent);
+    assert.equal(safeEvent?.status, "running");
+    assert.equal(safeEvent?.password, undefined);
+    assert.equal(safeEvent?.arbitrary, undefined);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("redacts sensitive values from autonomous session errors", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "debtzero-session-redaction-")
+  );
+
+  try {
+    const result = await runAutonomousSession({
+      rootDirectory: root,
+      sessionId: "redacted-error",
+      runCycle: async () => {
+        throw new Error("request failed with token=private-value");
+      }
+    });
+
+    assert.equal(result.status, "paused");
+    assert.equal(result.stopReason, "workflow-error");
+
+    const checkpoint = JSON.parse(await readFile(
+      path.join(root, result.checkpointPath),
+      "utf8"
+    )) as { lastError: string };
+
+    assert.match(checkpoint.lastError, /token=\[REDACTED\]/);
+    assert.equal(checkpoint.lastError.includes("private-value"), false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("uses a safe fallback for non-Error workflow failures", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "debtzero-session-unknown-error-")
+  );
+
+  try {
+    const result = await runAutonomousSession({
+      rootDirectory: root,
+      sessionId: "unknown-error",
+      runCycle: async () => {
+        throw "unexpected failure";
+      }
+    });
+
+    const checkpoint = JSON.parse(await readFile(
+      path.join(root, result.checkpointPath),
+      "utf8"
+    )) as { lastError: string };
+
+    assert.equal(checkpoint.lastError, "Unknown workflow error.");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+
+test("validates Tirion recovery run IDs and retry limits", async () => {
+  const fixture = await createRepairFixture();
+
+  try {
+    await assert.rejects(
+      runRecoverableTirionRepair("../outside", {
+        rootDirectory: fixture.root
+      }),
+      /Invalid run ID/
+    );
+
+    for (const maxAttempts of [0, 6]) {
+      await assert.rejects(
+        runRecoverableTirionRepair("invalid-limit-" + maxAttempts, {
+          rootDirectory: fixture.root,
+          maxAttempts
+        }),
+        /maxAttempts/
+      );
+    }
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("rejects an unreadable Tirion operation journal", async () => {
+  const fixture = await createRepairFixture();
+  const runsDirectory = path.join(fixture.root, ".debtzero", "runs");
+
+  try {
+    await mkdir(runsDirectory, { recursive: true });
+    await writeFile(
+      path.join(runsDirectory, "invalid-journal-tirion-operation.json"),
+      "{not-json"
+    );
+
+    await assert.rejects(
+      runRecoverableTirionRepair("invalid-journal", {
+        rootDirectory: fixture.root,
+        executor: async () => ({
+          code: 1,
+          stdout: "",
+          stderr: ""
+        })
+      })
+    );
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("rejects a baseline test process error instead of retrying Tirion", async () => {
+  const fixture = await createRepairFixture();
+
+  try {
+    await assert.rejects(
+      runRecoverableTirionRepair("baseline-process-error", {
+        rootDirectory: fixture.root,
+        executor: async () => ({
+          code: 2,
+          stdout: "",
+          stderr: "Node test runner could not start"
+        })
+      }),
+      /Baseline tests could not execute/
+    );
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("marks an interrupted failed attempt already complete when tests later pass without changes", async () => {
+  const fixture = await createRepairFixture();
+  let baselineCode = 1;
+  let repairCalls = 0;
+
+  const executor: CommandExecutor = async () => ({
+    code: baselineCode,
+    stdout: baselineCode === 0 ? "passed" : "failed",
+    stderr: ""
+  });
+
+  try {
+    await assert.rejects(
+      runRecoverableTirionRepair("external-fix", {
+        rootDirectory: fixture.root,
+        executor,
+        repair: async () => {
+          repairCalls++;
+          throw new Error("Tirion stopped before making a change");
+        }
+      }),
+      /stopped before making a change/
+    );
+
+    baselineCode = 0;
+
+    const result = await runRecoverableTirionRepair("external-fix", {
+      rootDirectory: fixture.root,
+      executor,
+      repair: async () => {
+        repairCalls++;
+        throw new Error("This repair should not run");
+      }
+    });
+
+    assert.equal(result.status, "already-complete");
+    assert.equal(result.recoveredFromInterruptedAttempt, false);
+    assert.deepEqual(result.changedFiles, []);
+    assert.equal(repairCalls, 1);
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("retries a failed operation when only the approved source file changed", async () => {
+  const fixture = await createRepairFixture();
+  let repairCalls = 0;
+
+  const executor: CommandExecutor = async () => ({
+    code: 1,
+    stdout: "baseline still fails",
+    stderr: ""
+  });
+
+  const repair: typeof runTirionRepair = async runId => {
+    repairCalls++;
+    await writeFile(
+      path.join(fixture.demo, "src", "divide.js"),
+      "export function divide(a, b) { if (b === 0) throw new RangeError(); return a / b; }\n" +
+      "// repair-attempt-" + repairCalls + "\n"
+    );
+
+    if (repairCalls === 1) {
+      throw new Error("Tirion process interrupted");
+    }
+
+    return {
+      status: "completed",
+      runId,
+      worker: "Tirion",
+      tirionVersion: "Tirion test version",
+      baselineTests: "failed as expected",
+      repairedTests: "passed",
+      changedFiles: ["src/divide.js"],
+      evidencePath: ".debtzero/runs/retry-repair-tirion-repair.json",
+      summary: "Completed on the retry."
+    };
+  };
+
+  try {
+    await assert.rejects(
+      runRecoverableTirionRepair("retry-repair", {
+        rootDirectory: fixture.root,
+        executor,
+        repair
+      }),
+      /process interrupted/
+    );
+
+    const result = await runRecoverableTirionRepair("retry-repair", {
+      rootDirectory: fixture.root,
+      executor,
+      repair
+    });
+
+    assert.equal(result.status, "completed");
+    assert.equal(repairCalls, 2);
+    assert.deepEqual(result.changedFiles, ["src/divide.js"]);
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("rejects an interrupted operation that modified a second file", async () => {
+  const fixture = await createRepairFixture();
+  let baselineCode = 1;
+
+  const executor: CommandExecutor = async () => ({
+    code: baselineCode,
+    stdout: baselineCode === 0 ? "passed" : "failed",
+    stderr: ""
+  });
+
+  try {
+    await assert.rejects(
+      runRecoverableTirionRepair("unsafe-interruption", {
+        rootDirectory: fixture.root,
+        executor,
+        repair: async () => {
+          await writeFile(
+            path.join(fixture.demo, "TIRION_TASK.md"),
+            "Unexpected change\n"
+          );
+          baselineCode = 0;
+          throw new Error("interrupted after unauthorized change");
+        }
+      }),
+      /interrupted after unauthorized change/
+    );
+
+    await assert.rejects(
+      runRecoverableTirionRepair("unsafe-interruption", {
+        rootDirectory: fixture.root,
+        executor,
+        repair: async () => {
+          throw new Error("Must not retry");
+        }
+      }),
+      /outside the approved boundary/
+    );
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("marks a successful Tirion operation complete and detects later regression", async () => {
+  const fixture = await createRepairFixture();
+
+  const executor: CommandExecutor = async () => ({
+    code: 1,
+    stdout: "baseline failed",
+    stderr: ""
+  });
+
+  const repair: typeof runTirionRepair = async runId => {
+    await writeFile(
+      path.join(fixture.demo, "src", "divide.js"),
+      "export function divide(a, b) { if (b === 0) throw new RangeError(); return a / b; }\n"
+    );
+
+    return {
+      status: "completed",
+      runId,
+      worker: "Tirion",
+      tirionVersion: "Tirion test version",
+      baselineTests: "failed as expected",
+      repairedTests: "passed",
+      changedFiles: ["src/divide.js"],
+      evidencePath: ".debtzero/runs/completed-repair-tirion-repair.json",
+      summary: "Repair completed."
+    };
+  };
+
+  try {
+    const completed = await runRecoverableTirionRepair("completed-repair", {
+      rootDirectory: fixture.root,
+      executor,
+      repair
+    });
+
+    assert.equal(completed.status, "completed");
+
+    await assert.rejects(
+      runRecoverableTirionRepair("completed-repair", {
+        rootDirectory: fixture.root,
+        executor,
+        repair
+      }),
+      /previously completed Tirion repair has regressed/
+    );
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("rejects a successful Tirion result that changes no approved source file", async () => {
+  const fixture = await createRepairFixture();
+
+  try {
+    await assert.rejects(
+      runRecoverableTirionRepair("no-source-change", {
+        rootDirectory: fixture.root,
+        executor: async () => ({
+          code: 1,
+          stdout: "baseline failed",
+          stderr: ""
+        }),
+        repair: async runId => ({
+          status: "completed",
+          runId,
+          worker: "Tirion",
+          tirionVersion: "Tirion test version",
+          baselineTests: "failed as expected",
+          repairedTests: "passed",
+          changedFiles: [],
+          evidencePath: ".debtzero/runs/no-source-change.json",
+          summary: "No file changed."
+        })
+      }),
+      /without changing the expected source file/
+    );
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("rejects unexpected file changes during a successful Tirion repair", async () => {
+  const fixture = await createRepairFixture();
+
+  try {
+    await assert.rejects(
+      runRecoverableTirionRepair("success-boundary", {
+        rootDirectory: fixture.root,
+        executor: async () => ({
+          code: 1,
+          stdout: "baseline failed",
+          stderr: ""
+        }),
+        repair: async runId => {
+          await writeFile(
+            path.join(fixture.demo, "src", "divide.js"),
+            "export function divide(a, b) { return a / b; }\n"
+          );
+          await writeFile(
+            path.join(fixture.demo, "TIRION_TASK.md"),
+            "Unexpected file mutation\n"
+          );
+
+          return {
+            status: "completed",
+            runId,
+            worker: "Tirion",
+            tirionVersion: "Tirion test version",
+            baselineTests: "failed as expected",
+            repairedTests: "passed",
+            changedFiles: ["src/divide.js", "TIRION_TASK.md"],
+            evidencePath: ".debtzero/runs/success-boundary.json",
+            summary: "Invalid modification."
+          };
+        }
+      }),
+      /outside the approved boundary/
+    );
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("records a bounded fallback for non-Error Tirion failures", async () => {
+  const fixture = await createRepairFixture();
+
+  try {
+    await assert.rejects(
+      runRecoverableTirionRepair("unknown-worker-error", {
+        rootDirectory: fixture.root,
+        executor: async () => ({
+          code: 1,
+          stdout: "",
+          stderr: ""
+        }),
+        repair: async () => {
+          throw "non-error failure";
+        }
+      }),
+      /non-error failure/
+    );
+
+    const journal = JSON.parse(await readFile(
+      path.join(
+        fixture.root,
+        ".debtzero",
+        "runs",
+        "unknown-worker-error-tirion-operation.json"
+      ),
+      "utf8"
+    )) as { lastError: string };
+
+    assert.equal(journal.lastError, "Unknown Tirion worker failure.");
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+
+test("reports Tirion process, output and outcome failures separately", async () => {
+  const scenarios = [
+    {
+      name: "nonzero",
+      tirion: { code: 2, stdout: "", stderr: "worker exited" },
+      expected: /Tirion failed. Exit code: 2/
+    },
+    {
+      name: "invalid-json",
+      tirion: { code: 0, stdout: "{not-json", stderr: "" },
+      expected: /invalid result JSON/
+    },
+    {
+      name: "incomplete",
+      tirion: {
+        code: 0,
+        stdout: JSON.stringify({
+          outcome: { status: "paused", reason: "needs approval" }
+        }),
+        stderr: ""
+      },
+      expected: /Tirion outcome: paused/
+    },
+    {
+      name: "no-file-change",
+      tirion: {
+        code: 0,
+        stdout: JSON.stringify({
+          outcome: { status: "completed" },
+          final_text: "No changes."
+        }),
+        stderr: ""
+      },
+      expected: /without changing the expected source file/
+    }
+  ];
+
+  for (const scenario of scenarios) {
+    const fixture = await createRepairFixture();
+
+    try {
+      const executor: CommandExecutor = async (_executable, args) => {
+        if (args[0] === "--version") {
+          return { code: 0, stdout: "Tirion test version", stderr: "" };
+        }
+        if (args[0] === "--test") {
+          return { code: 1, stdout: "baseline failed", stderr: "" };
+        }
+        if (args.includes("--prompt")) return scenario.tirion;
+        return { code: 2, stdout: "", stderr: "unexpected command" };
+      };
+
+      await assert.rejects(
+        runTirionRepair("worker-" + scenario.name, {
+          rootDirectory: fixture.root,
+          executable: fixture.executable,
+          executor
+        }),
+        scenario.expected
+      );
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("rejects an invalid Tirion executable and non-runnable baseline", async () => {
+  const fixture = await createRepairFixture();
+
+  try {
+    await assert.rejects(
+      runTirionRepair("missing-executable", {
+        rootDirectory: fixture.root,
+        executable: path.join(fixture.root, "missing.exe"),
+        executor: async () => ({
+          code: 1,
+          stdout: "",
+          stderr: ""
+        })
+      })
+    );
+
+    await assert.rejects(
+      runTirionRepair("baseline-error", {
+        rootDirectory: fixture.root,
+        executable: fixture.executable,
+        executor: async (_executable, args) => {
+          if (args[0] === "--version") {
+            return { code: 0, stdout: "Tirion test version", stderr: "" };
+          }
+          return {
+            code: 2,
+            stdout: "",
+            stderr: "test runtime error"
+          };
+        }
+      }),
+      /Baseline tests could not execute correctly/
+    );
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+
+test("parses autonomous CLI defaults, resume and execution limits", () => {
+  assert.deepEqual(
+    parseAutonomousArguments([]),
+    {
+      durationHours: 6,
+      intervalSeconds: 300,
+      help: false
+    }
+  );
+
+  assert.deepEqual(
+    parseAutonomousArguments([
+      "--resume", "saved-session",
+      "--duration-hours", "2.5",
+      "--interval-seconds", "15",
+      "--max-cycles", "8"
+    ]),
+    {
+      resumeSessionId: "saved-session",
+      durationHours: 2.5,
+      intervalSeconds: 15,
+      maxCycles: 8,
+      help: false
+    }
+  );
+
+  assert.equal(parseAutonomousArguments(["--help"]).help, true);
+});
+
+test("rejects invalid autonomous CLI arguments", () => {
+  const cases: Array<[string[], RegExp]> = [
+    [["--resume"], /requires a session ID/],
+    [["--duration-hours"], /Missing value/],
+    [["--duration-hours", "0"], /positive number/],
+    [["--duration-hours", "7"], /cannot exceed six hours/],
+    [["--interval-seconds", "-1"], /positive number/],
+    [["--max-cycles", "1.5"], /positive integer/],
+    [["--unknown"], /Unknown argument/]
+  ];
+
+  for (const [args, expected] of cases) {
+    assert.throws(() => parseAutonomousArguments(args), expected);
+  }
+});
+
+test("prints CLI help without starting an autonomous session", async () => {
+  let output = "";
+
+  const result = await runAutonomousCli(["--help"], {
+    write: value => {
+      output += value;
+    },
+    runSession: async () => {
+      throw new Error("Session runner must not start for --help.");
+    }
+  });
+
+  assert.equal(result, undefined);
+  assert.match(output, /Start the default six-hour session/);
+  assert.match(output, /not six-hour evidence/);
+});
+
+test("wires CLI configuration, workflow execution and result output", async () => {
+  let output = "";
+  let capturedSessionId = "";
+  let capturedDuration = 0;
+  let capturedInterval = 0;
+  let capturedMaxCycles: number | undefined;
+  let capturedResume = false;
+  let capturedRunId = "";
+  let workflowCalled = false;
+
+  const result = await runAutonomousCli([
+    "--resume", "saved-run",
+    "--duration-hours", "0.5",
+    "--interval-seconds", "20",
+    "--max-cycles", "3"
+  ], {
+    write: value => {
+      output += value;
+    },
+    runSession: async options => {
+      capturedSessionId = options.sessionId ?? "";
+      capturedDuration = options.durationMs ?? 0;
+      capturedInterval = options.intervalMs ?? 0;
+      capturedMaxCycles = options.maxCycles;
+      capturedResume = options.resume ?? false;
+
+      await options.runCycle("cli-cycle-1", async () => undefined);
+
+      return {
+        sessionId: options.sessionId ?? "",
+        status: "completed",
+        completedCycles: 1,
+        activeCycle: null,
+        stopReason: "duration-completed",
+        checkpointPath: ".debtzero/sessions/saved-run.json",
+        evidencePath: "evidence/autonomous/saved-run.jsonl"
+      };
+    },
+    runWorkflow: async runId => {
+      workflowCalled = true;
+      capturedRunId = runId;
+      return { status: "succeeded" } as never;
+    }
+  });
+
+  assert.equal(capturedSessionId, "saved-run");
+  assert.equal(capturedDuration, 30 * 60 * 1000);
+  assert.equal(capturedInterval, 20_000);
+  assert.equal(capturedMaxCycles, 3);
+  assert.equal(capturedResume, true);
+  assert.equal(capturedRunId, "cli-cycle-1");
+  assert.equal(workflowCalled, true);
+  assert.equal(result?.sessionId, "saved-run");
+  assert.match(output, /Session ID: saved-run/);
+  assert.match(output, /Session result:/);
 });
