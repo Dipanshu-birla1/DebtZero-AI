@@ -1,0 +1,43 @@
+{
+  "agents": [
+    "../agents/debtzero-ai.json"
+  ],
+  "candidates": [
+    {
+      "agents": [
+        "../agents/debtzero-ai.json"
+      ],
+      "description": "Baseline candidate generated from a code-first Omega workflow.",
+      "id": "debtzero-ai-workflow-baseline",
+      "metadata": {
+        "omega": {
+          "framework": {
+            "bundleId": "debtzero-ai-framework",
+            "role": "baseline",
+            "workflowId": "debtzero-ai-workflow"
+          }
+        }
+      },
+      "workflow": "../workflows/debtzero-ai-workflow.json"
+    }
+  ],
+  "constraints": {
+    "maxFailedSuites": 0,
+    "minImprovement": 0,
+    "minScore": 1,
+    "requireAllPassed": true
+  },
+  "id": "debtzero-ai-framework-debtzero-ai-workflow-workflow-optimization",
+  "metadata": {
+    "omega": {
+      "framework": {
+        "bundleId": "debtzero-ai-framework",
+        "optimizer": "workflow",
+        "workflowId": "debtzero-ai-workflow"
+      }
+    }
+  },
+  "workflowEvalSuites": [
+    "../workflow-evals/debtzero-ai-framework-debtzero-ai-workflow-workflow-eval.json"
+  ]
+}

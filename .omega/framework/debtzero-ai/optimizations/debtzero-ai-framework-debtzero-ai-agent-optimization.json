@@ -1,0 +1,38 @@
+{
+  "candidates": [
+    {
+      "description": "Baseline candidate generated from a code-first Omega agent.",
+      "id": "debtzero-ai-baseline",
+      "metadata": {
+        "omega": {
+          "framework": {
+            "agentId": "debtzero-ai",
+            "bundleId": "debtzero-ai-framework",
+            "role": "baseline"
+          }
+        }
+      },
+      "spec": "../agents/debtzero-ai.json"
+    }
+  ],
+  "constraints": {
+    "maxFailedScenarios": 0,
+    "maxFailedSuites": 0,
+    "minImprovement": 0,
+    "minScore": 1,
+    "requireAllPassed": true
+  },
+  "evalSuites": [
+    "../evals/debtzero-ai-framework-debtzero-ai-agent-eval.json"
+  ],
+  "id": "debtzero-ai-framework-debtzero-ai-agent-optimization",
+  "metadata": {
+    "omega": {
+      "framework": {
+        "agentId": "debtzero-ai",
+        "bundleId": "debtzero-ai-framework",
+        "optimizer": "agent"
+      }
+    }
+  }
+}
