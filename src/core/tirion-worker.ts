@@ -21,13 +21,15 @@ export type CommandExecutor = (
   executable: string,
   args: string[],
   cwd: string,
-  timeoutMs: number
+  timeoutMs: number,
+  signal?: AbortSignal
 ) => Promise<ProcessResult>;
 
 export interface TirionRepairOptions {
   rootDirectory?: string;
   executable?: string;
   executor?: CommandExecutor;
+  signal?: AbortSignal;
 }
 
 function validateRunId(runId: string): void {
@@ -69,7 +71,6 @@ export interface ChildEnvironmentOptions {
   platform?: NodeJS.Platform;
   source?: NodeJS.ProcessEnv;
   systemRoot?: string;
-  programFiles?: string;
 }
 
 export function createChildEnvironment(
@@ -100,16 +101,6 @@ export function createChildEnvironment(
         "v1.0"
       )
     );
-
-    const programFiles =
-      options.programFiles ?? source.ProgramFiles;
-
-    if (programFiles && win32Path.isAbsolute(programFiles)) {
-      directories.push(
-        win32Path.join(programFiles, "nodejs"),
-        win32Path.join(programFiles, "Git", "cmd")
-      );
-    }
 
     delimiter = ";";
   } else {
@@ -168,12 +159,21 @@ export function runCommand(
   executable: string,
   args: string[],
   cwd: string,
-  timeoutMs: number
+  timeoutMs: number,
+  signal?: AbortSignal
 ): Promise<ProcessResult> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const error = new Error("Process aborted before start.");
+      error.name = "AbortError";
+      reject(error);
+      return;
+    }
+
     const child = spawn(executable, args, {
       cwd,
       env: createChildEnvironment(),
+      ...(signal ? { signal } : {}),
       shell: false,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"]
@@ -314,7 +314,8 @@ export async function runTirionRepair(
     executable,
     ["--version"],
     root,
-    15_000
+    15_000,
+    options.signal
   );
 
   if (version.code !== 0) {
@@ -327,7 +328,8 @@ export async function runTirionRepair(
     process.execPath,
     ["--test", "test/divide.test.js"],
     demoRoot,
-    30_000
+    30_000,
+    options.signal
   );
 
   if (baseline.code === 0) {
@@ -358,7 +360,8 @@ export async function runTirionRepair(
     executable,
     args,
     root,
-    270_000
+    270_000,
+    options.signal
   );
 
   if (tirion.code !== 0) {
@@ -411,7 +414,8 @@ export async function runTirionRepair(
     process.execPath,
     ["--test", "test/divide.test.js"],
     demoRoot,
-    30_000
+    30_000,
+    options.signal
   );
 
   const evidence = {

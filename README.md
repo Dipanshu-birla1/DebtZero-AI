@@ -93,6 +93,55 @@ Sandbox: local, network none cannot be enforced on this host (no network confine
 
 </details>
 
+## Autonomous execution and recovery
+
+The committed `demo-target` directory is an isolated, intentionally defective fixture. Tirion is expected to repair only `demo-target/src/divide.js`; it is not production application code.
+
+The autonomous runner executes the Omega scan-and-repair workflow on a six-hour
+window. It runs one cycle immediately, then starts the next cycle after the
+configured interval. The default interval is five minutes.
+
+Start the default six-hour session:
+
+```powershell
+npm run debtzero:autonomous
+```
+
+The command prints a session ID. Keep it; it is required to resume the same
+session after a terminal close, process restart, or machine restart:
+
+```powershell
+npm run debtzero:autonomous -- --resume <session-id>
+```
+
+For a local smoke test, use a short duration and a cycle limit:
+
+```powershell
+npm run debtzero:autonomous -- --duration-hours 0.01 --interval-seconds 5 --max-cycles 2
+```
+
+A smoke test is not six-hour evidence. A valid unattended-run record must show
+the real session's start and completion timestamps and its cycle events.
+
+Persistence and evidence locations:
+
+- `.debtzero/sessions/<session-id>.json`: session checkpoint, cycle cursor,
+  deadline and resume state.
+- `.debtzero/omega/workflow-runs.json`: Omega workflow checkpoints.
+- `.debtzero/omega/tool-journal/`: durable Omega tool-call journal.
+- `evidence/autonomous/<session-id>.jsonl`: append-only timestamped session
+  and workflow event evidence.
+
+The session reuses the active cycle ID after an interruption. Tirion's repair
+operation records its initial workspace snapshot before execution. On resume,
+DebtZero reruns the independent tests and verifies that only the approved
+`demo-target/src/divide.js` changed before accepting an interrupted repair as
+recovered. If the repair did not finish, the worker retries within a bounded
+attempt limit.
+
+The runner never auto-merges changes. A completed six-hour session and its
+JSONL evidence should be reviewed before they are added to the submission.
+
 ## Lifecycle Workplan
 
 - Create: ready. Spec and workflow validate without blocking first-run issues

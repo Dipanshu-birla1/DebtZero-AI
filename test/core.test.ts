@@ -1,4 +1,17 @@
 import { normalizeSonarHost } from "../src/core/sonar-client.js";
+import { runAutonomousSession } from "../src/core/autonomous-session.js";
+import { runRecoverableTirionRepair } from "../src/core/recoverable-tirion.js";
+import {
+  createOmega,
+  createWorkflowCheckpointer,
+  defineWorkflow,
+  FileWorkflowRunStore,
+  inputStep,
+  outputStep,
+  tool,
+  toolStep
+} from "@future-agi/omega-core";
+
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
@@ -476,7 +489,6 @@ test("sorts file paths using locale-aware ordering", () => {
 test("restricts child PATH and excludes inherited secrets", () => {
   const source: NodeJS.ProcessEnv = {
     SystemRoot: "C:\\Windows",
-    ProgramFiles: "C:\\Program Files",
     USERPROFILE: "C:\\Users\\test",
     APPDATA: "C:\\Users\\test\\AppData\\Roaming",
     PATH: "C:\\Users\\test\\writable-bin",
@@ -488,7 +500,6 @@ test("restricts child PATH and excludes inherited secrets", () => {
     platform: "win32",
     source,
     systemRoot: "C:\\Windows",
-    programFiles: "C:\\Program Files",
   });
 
   assert.equal(
@@ -501,8 +512,6 @@ test("restricts child PATH and excludes inherited secrets", () => {
         "WindowsPowerShell",
         "v1.0"
       ),
-      path.win32.join("C:\\Program Files", "nodejs"),
-      path.win32.join("C:\\Program Files", "Git", "cmd")
     ].join(";")
   );
 
@@ -516,15 +525,328 @@ test("does not inherit a caller-controlled Windows PATH", () => {
     platform: "win32",
     source: {
       SystemRoot: "C:\\Windows",
-      ProgramFiles: "C:\\Program Files",
       PATH: "C:\\Users\\test\\writable-bin"
     },
     systemRoot: "C:\\Windows",
-    programFiles: "C:\\Program Files"
   });
 
   assert.equal(
     environment.PATH?.includes("writable-bin"),
     false
   );
+});
+
+
+test("does not invoke Tirion when the repair fixture already passes", async () => {
+  const fixture = await createRepairFixture();
+
+  try {
+    const executor: CommandExecutor = async () => ({
+      code: 0,
+      stdout: "baseline passed",
+      stderr: ""
+    });
+
+    const result = await runRecoverableTirionRepair("already-fixed", {
+      rootDirectory: fixture.root,
+      executor
+    });
+
+    assert.equal(result.status, "already-complete");
+    assert.equal(result.tirionInvoked, false);
+    assert.equal(result.repairedTests, "already-passed");
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("recovers a Tirion repair interrupted after its source change", async () => {
+  const fixture = await createRepairFixture();
+  let baselineCode = 1;
+  let repairCalls = 0;
+
+  const executor: CommandExecutor = async () => ({
+    code: baselineCode,
+    stdout: baselineCode === 0 ? "tests passed" : "baseline failed",
+    stderr: ""
+  });
+
+  const interruptedRepair: typeof runTirionRepair = async () => {
+    repairCalls++;
+    await writeFile(
+      path.join(fixture.demo, "src", "divide.js"),
+      "export function divide(a, b) { if (b === 0) throw new RangeError(); return a / b; }\n"
+    );
+    baselineCode = 0;
+    throw new Error("simulated process interruption");
+  };
+
+  try {
+    await assert.rejects(
+      runRecoverableTirionRepair("recovery-test", {
+        rootDirectory: fixture.root,
+        executor,
+        repair: interruptedRepair
+      }),
+      /simulated process interruption/
+    );
+
+    const recovered = await runRecoverableTirionRepair("recovery-test", {
+      rootDirectory: fixture.root,
+      executor,
+      repair: interruptedRepair
+    });
+
+    assert.equal(recovered.status, "completed");
+    assert.equal(recovered.recoveredFromInterruptedAttempt, true);
+    assert.deepEqual(recovered.changedFiles, ["src/divide.js"]);
+    assert.equal(repairCalls, 1);
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("bounds retries after a failed Tirion repair attempt", async () => {
+  const fixture = await createRepairFixture();
+
+  const executor: CommandExecutor = async () => ({
+    code: 1,
+    stdout: "baseline failed",
+    stderr: ""
+  });
+
+  const failingRepair: typeof runTirionRepair = async () => {
+    throw new Error("Tirion unavailable");
+  };
+
+  try {
+    await assert.rejects(
+      runRecoverableTirionRepair("retry-limit-test", {
+        rootDirectory: fixture.root,
+        executor,
+        repair: failingRepair,
+        maxAttempts: 1
+      }),
+      /Tirion unavailable/
+    );
+
+    await assert.rejects(
+      runRecoverableTirionRepair("retry-limit-test", {
+        rootDirectory: fixture.root,
+        executor,
+        repair: failingRepair,
+        maxAttempts: 1
+      }),
+      /exhausted its 1 allowed attempts/
+    );
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("resumes an interrupted autonomous session on the same cycle ID", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "debtzero-session-")
+  );
+  const seenRunIds: string[] = [];
+  let clock = 10_000;
+
+  try {
+    const paused = await runAutonomousSession({
+      rootDirectory: root,
+      sessionId: "resume-session",
+      durationMs: 60_000,
+      intervalMs: 1_000,
+      maxCycles: 1,
+      now: () => clock,
+      sleep: async milliseconds => {
+        clock += milliseconds;
+      },
+      runCycle: async (runId, onEvent) => {
+        seenRunIds.push(runId);
+        await onEvent({
+          kind: "workflow.step.started",
+          nodeId: "repair",
+          status: "running"
+        });
+        throw new Error("simulated interruption");
+      }
+    });
+
+    assert.equal(paused.status, "paused");
+    assert.equal(paused.stopReason, "workflow-error");
+    assert.equal(paused.activeCycle, 1);
+
+    const resumed = await runAutonomousSession({
+      rootDirectory: root,
+      sessionId: "resume-session",
+      resume: true,
+      maxCycles: 1,
+      now: () => clock,
+      runCycle: async (runId, onEvent) => {
+        seenRunIds.push(runId);
+        await onEvent({
+          kind: "workflow.step.finished",
+          nodeId: "repair",
+          status: "succeeded"
+        });
+        return { status: "succeeded" };
+      }
+    });
+
+    assert.equal(resumed.status, "paused");
+    assert.equal(resumed.stopReason, "max-cycles-reached");
+    assert.equal(resumed.completedCycles, 1);
+    assert.equal(resumed.activeCycle, null);
+    assert.equal(seenRunIds[0], seenRunIds[1]);
+    assert.equal(seenRunIds[0], "session-resume-session-cycle-1");
+
+    const evidence = (await readFile(
+      path.join(root, resumed.evidencePath),
+      "utf8"
+    )).trim().split("\n").map(line => JSON.parse(line) as {
+      type: string;
+    });
+
+    assert.ok(evidence.some(entry => entry.type === "session.resumed"));
+    assert.ok(evidence.some(entry => entry.type === "cycle.failed"));
+    assert.ok(evidence.some(entry => entry.type === "cycle.completed"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("marks an autonomous session complete only after its deadline", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "debtzero-session-deadline-")
+  );
+  let clock = 50_000;
+
+  try {
+    const result = await runAutonomousSession({
+      rootDirectory: root,
+      sessionId: "deadline-session",
+      durationMs: 1_000,
+      intervalMs: 1_000,
+      now: () => clock,
+      runCycle: async () => {
+        clock = 51_000;
+        return { status: "succeeded" };
+      }
+    });
+
+    assert.equal(result.status, "completed");
+    assert.equal(result.completedCycles, 1);
+    assert.equal(result.stopReason, "duration-completed");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("aborts a child process when the worker signal is cancelled", async () => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 50);
+
+  try {
+    await assert.rejects(
+      runCommand(
+        process.execPath,
+        ["-e", "setTimeout(() => {}, 10000)"],
+        process.cwd(),
+        15_000,
+        controller.signal
+      ),
+      (error: unknown) =>
+        error instanceof Error && error.name === "AbortError"
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+
+test("resumes a persisted Omega workflow without replaying a completed tool", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "debtzero-omega-store-")
+  );
+  const previousJournalDirectory = process.env.OMEGA_TOOL_JOURNAL_DIR;
+  const journalDirectory = path.join(root, "tool-journal");
+  let toolCalls = 0;
+
+  try {
+    await mkdir(journalDirectory, { recursive: true });
+    process.env.OMEGA_TOOL_JOURNAL_DIR = journalDirectory;
+
+    const repairTool = tool({
+      name: "durable_repair_test",
+      description: "A deterministic tool used to verify durable workflow resume.",
+      inputSchema: {
+        item: "string"
+      },
+      annotations: {
+        idempotent: true
+      },
+      execute: async ({ item }: { item: string }) => {
+        toolCalls++;
+        return { accepted: item === "resume-me" };
+      }
+    });
+
+    const flow = defineWorkflow({
+      name: "Durable Resume Test",
+      steps: [
+        inputStep(),
+        toolStep("repair", repairTool, {
+          arguments: {
+            item: "{{input.item}}"
+          }
+        }),
+        outputStep("report", {
+          inputFrom: "nodes.repair.content"
+        })
+      ]
+    });
+
+    const store = new FileWorkflowRunStore(
+      path.join(root, "workflow-runs.json")
+    );
+    const checkpointer = createWorkflowCheckpointer({
+      store,
+      durability: "sync"
+    });
+    const app = createOmega({ tools: [repairTool] });
+
+    const first = await app.runWorkflow(
+      flow,
+      { item: "resume-me" },
+      {
+        threadId: "durable-resume-test",
+        checkpointer,
+        breakpoints: { after: ["repair"] }
+      }
+    );
+
+    assert.equal(first.status, "waiting");
+    assert.equal(toolCalls, 1);
+
+    const resumed = await app.runWorkflow(
+      flow,
+      { item: "resume-me" },
+      {
+        threadId: "durable-resume-test",
+        checkpointer
+      }
+    );
+
+    assert.equal(resumed.status, "succeeded");
+    assert.equal(toolCalls, 1);
+  } finally {
+    if (previousJournalDirectory === undefined) {
+      delete process.env.OMEGA_TOOL_JOURNAL_DIR;
+    } else {
+      process.env.OMEGA_TOOL_JOURNAL_DIR = previousJournalDirectory;
+    }
+
+    await rm(root, { recursive: true, force: true });
+  }
 });
