@@ -1,4 +1,5 @@
-﻿import test from "node:test";
+import { normalizeSonarHost } from "../src/core/sonar-client.js";
+import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import os from "node:os";
@@ -20,6 +21,8 @@ import {
 } from "../src/core/scan-workspace.js";
 
 import {
+  comparePaths,
+  createChildEnvironment,
   resolveTirionExecutable,
   runCommand,
   runTirionRepair,
@@ -439,4 +442,89 @@ test("rejects failed tests after the proposed repair", async () => {
   } finally {
     await rm(fixture.root, { recursive: true, force: true });
   }
+});
+
+
+test("normalizes Sonar hosts without regex", () => {
+  assert.equal(
+    normalizeSonarHost("https://sonarcloud.io////"),
+    "https://sonarcloud.io"
+  );
+
+  assert.equal(
+    normalizeSonarHost("https://sonarcloud.io"),
+    "https://sonarcloud.io"
+  );
+
+  assert.equal(normalizeSonarHost("////"), "");
+});
+
+test("sorts file paths using locale-aware ordering", () => {
+  const values = [
+    "zeta.ts",
+    "File10.ts",
+    "file2.ts",
+    "Alpha.ts"
+  ];
+
+  assert.deepEqual(
+    values.sort(comparePaths),
+    ["Alpha.ts", "file2.ts", "File10.ts", "zeta.ts"]
+  );
+});
+
+test("restricts child PATH and excludes inherited secrets", () => {
+  const source: NodeJS.ProcessEnv = {
+    SystemRoot: "C:\\Windows",
+    ProgramFiles: "C:\\Program Files",
+    USERPROFILE: "C:\\Users\\test",
+    APPDATA: "C:\\Users\\test\\AppData\\Roaming",
+    PATH: "C:\\Users\\test\\writable-bin",
+    SONAR_TOKEN: "must-not-be-inherited",
+    OPENAI_API_KEY: "must-not-be-inherited"
+  };
+
+  const environment = createChildEnvironment({
+    platform: "win32",
+    source,
+    systemRoot: "C:\\Windows",
+    programFiles: "C:\\Program Files",
+  });
+
+  assert.equal(
+    environment.PATH,
+    [
+      path.win32.join("C:\\Windows", "System32"),
+      path.win32.join(
+        "C:\\Windows",
+        "System32",
+        "WindowsPowerShell",
+        "v1.0"
+      ),
+      path.win32.join("C:\\Program Files", "nodejs"),
+      path.win32.join("C:\\Program Files", "Git", "cmd")
+    ].join(";")
+  );
+
+  assert.equal(environment.SONAR_TOKEN, undefined);
+  assert.equal(environment.OPENAI_API_KEY, undefined);
+  assert.equal(environment.USERPROFILE, source.USERPROFILE);
+});
+
+test("does not inherit a caller-controlled Windows PATH", () => {
+  const environment = createChildEnvironment({
+    platform: "win32",
+    source: {
+      SystemRoot: "C:\\Windows",
+      ProgramFiles: "C:\\Program Files",
+      PATH: "C:\\Users\\test\\writable-bin"
+    },
+    systemRoot: "C:\\Windows",
+    programFiles: "C:\\Program Files"
+  });
+
+  assert.equal(
+    environment.PATH?.includes("writable-bin"),
+    false
+  );
 });

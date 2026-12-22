@@ -1,4 +1,4 @@
-﻿export interface SonarIssue {
+export interface SonarIssue {
   key: string;
   rule: string;
   component: string;
@@ -99,6 +99,16 @@ export function parseSonarProjectProperties(
   };
 }
 
+export function normalizeSonarHost(host: string): string {
+  const trimmed = host.trim();
+  let end = trimmed.length;
+
+  while (end > 0 && trimmed.charAt(end - 1) === "/") {
+    end--;
+  }
+
+  return trimmed.slice(0, end);
+}
 async function requestJson(
   endpoint: string,
   parameters: URLSearchParams,
@@ -107,7 +117,7 @@ async function requestJson(
   >
 ): Promise<JsonRecord> {
   const url = new URL(
-    `${options.host.replace(/\/+$/, "")}/api/${endpoint}`
+    `${normalizeSonarHost(options.host)}/api/${endpoint}`
   );
 
   url.search = parameters.toString();

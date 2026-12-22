@@ -1,4 +1,5 @@
-﻿import { spawn } from "node:child_process";
+import { spawn } from "node:child_process";
+
 import { createHash } from "node:crypto";
 import {
   mkdir,
@@ -8,7 +9,7 @@ import {
   stat,
   writeFile
 } from "node:fs/promises";
-import { isAbsolute, join, normalize, relative } from "node:path";
+import { isAbsolute, join, normalize, relative, win32 as win32Path } from "node:path";
 
 export interface ProcessResult {
   code: number | null;
@@ -64,6 +65,105 @@ export function resolveTirionExecutable(
   return normalize(candidate);
 }
 
+export interface ChildEnvironmentOptions {
+  platform?: NodeJS.Platform;
+  source?: NodeJS.ProcessEnv;
+  systemRoot?: string;
+  programFiles?: string;
+}
+
+export function createChildEnvironment(
+  options: ChildEnvironmentOptions = {}
+): NodeJS.ProcessEnv {
+  const platform = options.platform ?? process.platform;
+  const source = options.source ?? process.env;
+  const directories: string[] = [];
+  let delimiter: string;
+
+  if (platform === "win32") {
+    const systemRoot =
+      options.systemRoot ?? source.SystemRoot ?? source.WINDIR;
+
+    if (!systemRoot || !win32Path.isAbsolute(systemRoot)) {
+      throw new Error("A valid Windows SystemRoot is required.");
+    }
+
+    const systemDirectory = win32Path.join(systemRoot, "System32");
+
+    // Use fixed OS/vendor installation locations, never the inherited PATH.
+    directories.push(systemDirectory);
+
+    directories.push(
+      win32Path.join(
+        systemDirectory,
+        "WindowsPowerShell",
+        "v1.0"
+      )
+    );
+
+    const programFiles =
+      options.programFiles ?? source.ProgramFiles;
+
+    if (programFiles && win32Path.isAbsolute(programFiles)) {
+      directories.push(
+        win32Path.join(programFiles, "nodejs"),
+        win32Path.join(programFiles, "Git", "cmd")
+      );
+    }
+
+    delimiter = ";";
+  } else {
+    directories.push("/usr/bin", "/bin");
+    delimiter = ":";
+  }
+
+  // Do not inherit arbitrary environment variables or credentials.
+  const allowedKeys = platform === "win32"
+    ? new Set([
+        "SYSTEMROOT",
+        "WINDIR",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TEMP",
+        "TMP",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "USERNAME",
+        "USERDOMAIN",
+        "COMSPEC",
+        "PATHEXT",
+        "PROGRAMDATA",
+        "ALLUSERSPROFILE"
+      ])
+    : new Set([
+        "HOME",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "LC_ALL",
+        "TERM",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME"
+      ]);
+
+  const environment: NodeJS.ProcessEnv = {};
+
+  for (const [key, value] of Object.entries(source)) {
+    if (value !== undefined && allowedKeys.has(key.toUpperCase())) {
+      environment[key] = value;
+    }
+  }
+
+  environment.PATH = directories.join(delimiter);
+
+  return environment;
+}
+
 export function runCommand(
   executable: string,
   args: string[],
@@ -73,6 +173,7 @@ export function runCommand(
   return new Promise((resolve, reject) => {
     const child = spawn(executable, args, {
       cwd,
+      env: createChildEnvironment(),
       shell: false,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"]
@@ -168,6 +269,12 @@ async function snapshotDirectory(
   return snapshot;
 }
 
+export function comparePaths(left: string, right: string): number {
+  return left.localeCompare(right, "en", {
+    numeric: true,
+    sensitivity: "variant"
+  });
+}
 function changedPaths(
   before: Map<string, string>,
   after: Map<string, string>
@@ -179,7 +286,7 @@ function changedPaths(
 
   return [...allPaths]
     .filter(file => before.get(file) !== after.get(file))
-    .sort();
+    .sort(comparePaths);
 }
 
 export async function runTirionRepair(

@@ -1,17 +1,14 @@
-﻿# Tirion repair task
+# Tirion repair task
 
-You are the coding worker for DebtZero AI.
+Fix the division implementation in src/divide.js.
 
-Fix the bug in src/divide.js so that all tests in test/divide.test.js pass.
-
-Rules:
-1. Only modify src/divide.js.
-2. Do not modify test files, this task file, package files, or other files.
-3. Do not install packages or access external services.
-4. Preserve correct division behavior for valid finite numbers.
-5. Reject non-finite operands with TypeError.
-6. Reject a zero divisor with RangeError.
-7. Run: node --test test/divide.test.js
-8. Report exactly what you changed and the test result.
-
-Make the smallest safe repair. Do not claim success unless the test command passes.
+Requirements:
+- Accept finite numeric operands.
+- Preserve correct division behavior for valid operands.
+- Throw RangeError when the divisor is zero.
+- Throw TypeError for non-finite operands.
+- Make the smallest safe change.
+- Only modify src/divide.js.
+- Do not modify tests or configuration files.
+- Do not run shell commands or tests. The supervising process runs tests independently.
+- Report the exact file changed and a concise explanation.
