@@ -10,3 +10,6 @@ dist/
 # Local Omega runtime state
 .omega/*
 !.omega/framework/
+
+# Local DebtZero checkpoints
+.debtzero/

@@ -9,7 +9,10 @@
     "workflow": "omega workflow run omega.workflow.json --input \"hello\" --json",
     "framework": "omega framework check .omega/framework/debtzero-ai/omega.framework.json --json",
     "check:scaffold": "tsx scripts/check-scaffold.ts",
-    "prepack": "npm run check:scaffold"
+    "prepack": "npm run check:scaffold",
+    "debtzero:scan": "tsx src/index.ts",
+    "debtzero:repair": "tsx src/index.ts",
+    "sonar:report": "tsx scripts/sonar-report.ts"
   },
   "dependencies": {
     "@future-agi/omega-core": "1.9.0"
