@@ -127,7 +127,10 @@ async function main(): Promise<void> {
   process.stdout.write("\nSession result:\n");
   process.stdout.write(JSON.stringify(result, null, 2) + "\n");
 
-  if (result.status === "paused" && result.stopReason === "workflow-error") {
+  if (
+    result.status === "paused" &&
+    result.stopReason?.startsWith("workflow-")
+  ) {
     process.exitCode = 1;
   } else if (
     result.status === "paused" &&

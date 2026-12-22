@@ -114,7 +114,6 @@ export async function runDebtZeroWorkflow(
   return omega.runWorkflow(workflow, { runId }, {
     threadId: "debtzero-" + runId,
     checkpointer: workflowCheckpointer,
-    durability: "sync",
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.onEvent ? { onEvent: options.onEvent } : {})
   });
