@@ -1,56 +1,79 @@
-﻿import { spawn, spawnSync } from "node:child_process";
+﻿import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   mkdir,
   readFile,
   readdir,
+  rename,
+  stat,
   writeFile
 } from "node:fs/promises";
-import path from "node:path";
+import { isAbsolute, join, normalize, relative } from "node:path";
 
-interface ProcessResult {
+export interface ProcessResult {
   code: number | null;
   stdout: string;
   stderr: string;
 }
 
-function findTirionBinary(): string {
-  if (process.env.TIRION_BIN) {
-    return process.env.TIRION_BIN;
-  }
+export type CommandExecutor = (
+  executable: string,
+  args: string[],
+  cwd: string,
+  timeoutMs: number
+) => Promise<ProcessResult>;
 
-  if (process.platform === "win32") {
-    const lookup = spawnSync("where.exe", ["tirion"], {
-      encoding: "utf8",
-      windowsHide: true
-    });
-
-    if (lookup.status === 0) {
-      const paths = lookup.stdout
-        .split(/\r?\n/)
-        .map(value => value.trim())
-        .filter(Boolean);
-
-      const executable = paths.find(value => /\.exe$/i.test(value));
-
-      if (executable) {
-        return executable;
-      }
-    }
-  }
-
-  return "tirion";
+export interface TirionRepairOptions {
+  rootDirectory?: string;
+  executable?: string;
+  executor?: CommandExecutor;
 }
 
-function runProcess(
-  command: string,
+function validateRunId(runId: string): void {
+  const allowed =
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
+
+  if (!runId || runId.length > 80) {
+    throw new Error("Invalid run ID.");
+  }
+
+  for (const character of runId) {
+    if (!allowed.includes(character)) {
+      throw new Error("Invalid run ID.");
+    }
+  }
+}
+
+export function resolveTirionExecutable(
+  configuredPath: string | undefined = process.env.TIRION_BIN
+): string {
+  const candidate = configuredPath?.trim();
+
+  if (!candidate) {
+    throw new Error(
+      "TIRION_BIN must contain the absolute path to the Tirion executable."
+    );
+  }
+
+  if (!isAbsolute(candidate)) {
+    throw new Error(
+      "TIRION_BIN must be an absolute path. PATH-based command lookup is disabled."
+    );
+  }
+
+  return normalize(candidate);
+}
+
+export function runCommand(
+  executable: string,
   args: string[],
   cwd: string,
   timeoutMs: number
 ): Promise<ProcessResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
+    const child = spawn(executable, args, {
       cwd,
+      shell: false,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"]
     });
@@ -58,27 +81,39 @@ function runProcess(
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let settled = false;
 
-    const timeout = setTimeout(() => {
+    const append = (current: string, chunk: Buffer): string => {
+      const limit = 2_000_000;
+      return (current + chunk.toString("utf8")).slice(-limit);
+    };
+
+    const timer = setTimeout(() => {
       timedOut = true;
       child.kill();
     }, timeoutMs);
 
     child.stdout.on("data", chunk => {
-      stdout += chunk.toString();
+      stdout = append(stdout, chunk);
     });
 
     child.stderr.on("data", chunk => {
-      stderr += chunk.toString();
+      stderr = append(stderr, chunk);
     });
 
     child.once("error", error => {
-      clearTimeout(timeout);
+      if (settled) return;
+
+      settled = true;
+      clearTimeout(timer);
       reject(error);
     });
 
     child.once("close", code => {
-      clearTimeout(timeout);
+      if (settled) return;
+
+      settled = true;
+      clearTimeout(timer);
 
       resolve({
         code,
@@ -94,79 +129,114 @@ function runProcess(
 async function snapshotDirectory(
   directory: string
 ): Promise<Map<string, string>> {
-  const result = new Map<string, string>();
+  const snapshot = new Map<string, string>();
 
   async function visit(current: string): Promise<void> {
     const entries = await readdir(current, { withFileTypes: true });
 
     for (const entry of entries) {
-      const fullPath = path.join(current, entry.name);
-      const relative = path
-        .relative(directory, fullPath)
-        .replace(/\\/g, "/");
+      const absolutePath = join(current, entry.name);
 
       if (entry.isDirectory()) {
-        if (entry.name === "node_modules" || entry.name === ".git") {
+        if (
+          entry.name === ".git" ||
+          entry.name === "node_modules"
+        ) {
           continue;
         }
 
-        await visit(fullPath);
+        await visit(absolutePath);
         continue;
       }
 
       if (!entry.isFile()) continue;
 
-      const content = await readFile(fullPath);
+      const content = await readFile(absolutePath);
+      const digest = createHash("sha256")
+        .update(content)
+        .digest("hex");
 
-      result.set(
-        relative,
-        createHash("sha256").update(content).digest("hex")
+      snapshot.set(
+        relative(directory, absolutePath).replace(/\\/g, "/"),
+        digest
       );
     }
   }
 
   await visit(directory);
-  return result;
+
+  return snapshot;
 }
 
-export async function runTirionRepair(runId: string) {
-  const root = process.cwd();
-  const demoRoot = path.join(root, "demo-target");
-  const resultDirectory = path.join(root, ".debtzero", "runs");
+function changedPaths(
+  before: Map<string, string>,
+  after: Map<string, string>
+): string[] {
+  const allPaths = new Set([
+    ...before.keys(),
+    ...after.keys()
+  ]);
+
+  return [...allPaths]
+    .filter(file => before.get(file) !== after.get(file))
+    .sort();
+}
+
+export async function runTirionRepair(
+  runId: string,
+  options: TirionRepairOptions = {}
+) {
+  validateRunId(runId);
+
+  const root = options.rootDirectory ?? process.cwd();
+  const demoRoot = join(root, "demo-target");
+  const executable = resolveTirionExecutable(options.executable);
+  const execute = options.executor ?? runCommand;
+
+  const metadata = await stat(executable);
+
+  if (!metadata.isFile()) {
+    throw new Error("TIRION_BIN does not point to a regular file.");
+  }
+
+  const resultDirectory = join(root, ".debtzero", "runs");
 
   await mkdir(resultDirectory, { recursive: true });
 
-  const tirionBinary = findTirionBinary();
-
-  // Confirm the CLI is reachable.
-  const version = await runProcess(
-    tirionBinary,
+  const version = await execute(
+    executable,
     ["--version"],
     root,
-    15000
+    15_000
   );
 
   if (version.code !== 0) {
     throw new Error(
-      `Cannot run Tirion. Verify installation or set TIRION_BIN.\n${version.stderr}`
+      `Unable to verify Tirion executable: ${version.stderr}`
     );
   }
 
-  // Baseline test must fail before repair.
-  const baseline = await runProcess(
+  const baseline = await execute(
     process.execPath,
     ["--test", "test/divide.test.js"],
     demoRoot,
-    30000
+    30_000
   );
 
   if (baseline.code === 0) {
-    throw new Error("Expected the demo's baseline tests to fail.");
+    throw new Error(
+      "Baseline tests passed. The repair fixture is not in its expected broken state."
+    );
+  }
+
+  if (baseline.code !== 1) {
+    throw new Error(
+      `Baseline tests could not execute correctly: ${baseline.stderr}`
+    );
   }
 
   const before = await snapshotDirectory(demoRoot);
 
-  // Workspace is deliberately restricted to the demo-target folder.
   const args = [
     "--cd", demoRoot,
     "--prompt", "@TIRION_TASK.md",
@@ -177,103 +247,95 @@ export async function runTirionRepair(runId: string) {
     "--timeout", "240"
   ];
 
-  const tirion = await runProcess(
-    tirionBinary,
+  const tirion = await execute(
+    executable,
     args,
     root,
-    270000
+    270_000
   );
 
   if (tirion.code !== 0) {
     throw new Error(
-      `Tirion did not complete successfully.\n` +
-      `Exit code: ${tirion.code}\n` +
-      `STDOUT:\n${tirion.stdout}\n` +
-      `STDERR:\n${tirion.stderr}`
+      `Tirion failed. Exit code: ${tirion.code}\n${tirion.stderr}`
     );
   }
 
-  let result: {
-    outcome?: { status?: string; reason?: string };
+  let parsed: {
+    outcome?: {
+      status?: string;
+      reason?: string;
+    };
     final_text?: string;
-    session_id?: string;
   };
 
   try {
-    result = JSON.parse(tirion.stdout.trim());
+    parsed = JSON.parse(tirion.stdout.trim());
   } catch {
-    throw new Error(
-      `Could not parse Tirion result JSON.\n${tirion.stdout}\n${tirion.stderr}`
-    );
+    throw new Error("Tirion returned invalid result JSON.");
   }
 
-  if (result.outcome?.status !== "completed") {
+  if (parsed.outcome?.status !== "completed") {
     throw new Error(
-      `Tirion outcome was ${result.outcome?.status ?? "unknown"}: ` +
-      `${result.outcome?.reason ?? result.final_text ?? ""}`
+      `Tirion outcome: ${parsed.outcome?.status ?? "unknown"}. ` +
+      `${parsed.outcome?.reason ?? ""}`
     );
   }
 
   const after = await snapshotDirectory(demoRoot);
+  const changedFiles = changedPaths(before, after);
 
-  const allPaths = new Set([
-    ...before.keys(),
-    ...after.keys()
-  ]);
-
-  const changedFiles = [...allPaths].filter(
-    file => before.get(file) !== after.get(file)
-  );
-
-  // Enforce the demo task's file-change boundary.
   const unexpected = changedFiles.filter(
     file => file !== "src/divide.js"
   );
 
   if (unexpected.length > 0) {
     throw new Error(
-      `Tirion changed files outside the allowed file: ${unexpected.join(", ")}`
+      `Tirion changed files outside the allowed boundary: ${unexpected.join(", ")}`
     );
   }
 
   if (!changedFiles.includes("src/divide.js")) {
-    throw new Error("Tirion did not modify the expected source file.");
+    throw new Error(
+      "Tirion completed without changing the expected source file."
+    );
   }
 
-  // Independent test verification.
-  const tests = await runProcess(
+  const tests = await execute(
     process.execPath,
     ["--test", "test/divide.test.js"],
     demoRoot,
-    30000
+    30_000
   );
 
   const evidence = {
     runId,
     worker: "Tirion",
     tirionVersion: version.stdout.trim(),
-    outcome: result.outcome,
     baselineExitCode: baseline.code,
-    repairedTestExitCode: tests.code,
+    tirionOutcome: parsed.outcome,
     changedFiles,
-    finalText: result.final_text ?? "",
+    testExitCode: tests.code,
     capturedAt: new Date().toISOString()
   };
 
-  const evidencePath = path.join(
+  const evidencePath = join(
     resultDirectory,
     `${runId}-tirion-repair.json`
   );
 
+  const temporaryPath = `${evidencePath}.tmp`;
+
   await writeFile(
-    evidencePath,
+    temporaryPath,
     JSON.stringify(evidence, null, 2),
     "utf8"
   );
 
+  await rename(temporaryPath, evidencePath);
+
   if (tests.code !== 0) {
     throw new Error(
-      `Tirion finished, but tests still fail.\n${tests.stdout}\n${tests.stderr}`
+      `Tirion's changes failed independent tests.\n${tests.stdout}\n${tests.stderr}`
     );
   }
 
@@ -285,7 +347,7 @@ export async function runTirionRepair(runId: string) {
     baselineTests: "failed as expected",
     repairedTests: "passed",
     changedFiles,
-    evidencePath: path.relative(root, evidencePath),
-    summary: result.final_text ?? ""
+    evidencePath: relative(root, evidencePath),
+    summary: parsed.final_text ?? ""
   }));
 }

@@ -12,14 +12,23 @@
     "prepack": "npm run check:scaffold",
     "debtzero:scan": "tsx src/index.ts",
     "debtzero:repair": "tsx src/index.ts",
-    "sonar:report": "tsx scripts/sonar-report.ts"
+    "sonar:report": "tsx scripts/sonar-report.ts",
+    "test": "tsx --test test/core.test.ts",
+    "test:coverage": "c8 --all --include=src/core/**/*.ts --exclude=src/core/omega-workflow.ts --reporter=text --reporter=lcov tsx --test test/core.test.ts"
   },
   "dependencies": {
     "@future-agi/omega-core": "1.9.0"
   },
   "devDependencies": {
     "@types/node": "^22.15.21",
+    "c8": "^12.0.0",
     "tsx": "^4.19.4",
     "typescript": "^5.8.3"
+  },
+  "overrides": {
+    "test-exclude": {
+      "glob": "14.0.6",
+      "minimatch": "11.0.19"
+    }
   }
 }

@@ -13,3 +13,5 @@ dist/
 
 # Local DebtZero checkpoints
 .debtzero/
+coverage/
+.nyc_output/

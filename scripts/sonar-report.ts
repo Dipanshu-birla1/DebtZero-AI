@@ -1,23 +1,28 @@
 ﻿import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fetchSonarReport } from "../src/core/sonar-client.js";
+import {
+  fetchSonarReport,
+  parseSonarProjectProperties
+} from "../src/core/sonar-client.js";
 
 async function main(): Promise<void> {
-  const config = await readFile("sonar-project.properties", "utf8");
+  const configuration = await readFile(
+    "sonar-project.properties",
+    "utf8"
+  );
 
-  const match = config.match(/^sonar\.projectKey=(.+)$/m);
+  const { projectKey } = parseSonarProjectProperties(configuration);
+  const report = await fetchSonarReport(projectKey);
 
-  if (!match) {
-    throw new Error("SonarQube project key is missing.");
-  }
-
-  const report = await fetchSonarReport(match[1].trim());
-
-  const directory = path.join(process.cwd(), ".debtzero", "sonar");
+  const directory = path.join(
+    process.cwd(),
+    ".debtzero",
+    "sonar"
+  );
 
   await mkdir(directory, { recursive: true });
 
-  const filename = `report-${Date.now()}.json`;
+  const filename = `sonar-${Date.now()}.json`;
 
   await writeFile(
     path.join(directory, filename),
@@ -29,7 +34,7 @@ async function main(): Promise<void> {
     projectKey: report.projectKey,
     qualityGate: report.qualityGate.status,
     issueCount: report.issueCount,
-    issuesTruncated: report.issuesTruncated,
+    severityCounts: report.severityCounts,
     dashboardUrl: report.dashboardUrl,
     evidenceFile: `.debtzero/sonar/${filename}`
   }, null, 2));
