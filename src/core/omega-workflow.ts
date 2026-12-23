@@ -107,7 +107,8 @@ const scanTool = tool({
           report: await (async () => {
             const properties = await readFile("sonar-project.properties", "utf8");
             const { projectKey } = parseSonarProjectProperties(properties);
-            return fetchSonarReport(projectKey);
+            const pullRequest = process.env.SONAR_PULL_REQUEST?.trim() || undefined;
+            return fetchSonarReport(projectKey, { pullRequest });
           })()
         }
       : { status: "not_configured" as const };
