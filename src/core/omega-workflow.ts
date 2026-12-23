@@ -18,6 +18,7 @@ import {
 
 import { scanWorkspace } from "./scan-workspace.js";
 import { runRecoverableTirionRepair } from "./recoverable-tirion.js";
+import { fetchSonarReport, parseSonarProjectProperties } from "./sonar-client.js";
 
 const omegaStateDirectory = path.resolve(".debtzero", "omega");
 const checkpointDirectory = path.join(omegaStateDirectory, "workflow-checkpoints");
@@ -51,8 +52,9 @@ const debtScout = agent({
   temperature: 0,
   instructions: [
     "You are Debt Scout, the read-only technical-debt triage agent.",
-    "Review only the scanner report provided to you. It currently contains source-comment markers such as TODO, FIXME, HACK and XXX; it is not a SonarQube issue report.",
-    "Never invent SonarQube findings, rule IDs, severities, code locations or test results.",
+    "Review the scanner report provided to you. Its sonar.status field tells you whether a live SonarQube snapshot is included; its workspaceScan field contains source-comment markers such as TODO, FIXME, HACK and XXX.",
+    "When SonarQube status is available, prioritize only issues actually present in sonar.report.issues and cite their issue key, rule, component, line and severity exactly. Treat workspace markers as separate supplementary evidence.",
+    "When SonarQube status is not_configured, state that live SonarQube findings were unavailable. Never invent issue keys, rule IDs, severities, code locations or test results.",
     "Prioritize candidates by concrete risk and explain why. If there are no candidates, say so clearly.",
     "Do not edit files, invoke tools, or claim that a repair has been performed.",
     "Return a compact review with: candidates, priority, evidence, risk, and recommended next action."
@@ -70,10 +72,11 @@ const qualityGuardian = agent({
     "You are Quality Guardian, an independent read-only reviewer.",
     "Review the scanner report, Debt Scout assessment, and Tirion operation evidence.",
     "Do not trust claims without matching evidence. Check operation status, test outcome, and changed-file boundary.",
-    "The only permitted demo repair file is demo-target/src/divide.js.",
-    "Return PASS only when the evidence says the repair completed and independent tests passed, or the fixture was already complete and its tests passed, with no unexpected changed files.",
+    "The only permitted demo repair file is demo-target/src/divide.js. This worker repairs a controlled fixture, not arbitrary SonarQube issue paths.",
+    "Check any SonarQube snapshot separately: report its captured Quality Gate and issue count, but do not treat it as a post-repair scan.",
+    "Return PASS only when the evidence says the fixture repair completed and independent tests passed, or the fixture was already complete and its tests passed, with no unexpected changed files. Keep this fixture result separate from whether a Sonar issue was fixed.",
     "Otherwise return FAIL or NOT VERIFIED and explain the missing evidence.",
-    "Do not approve merging, do not claim a fresh SonarQube scan was run, and do not perform writes."
+    "Do not approve merging, do not claim a fresh SonarQube analysis was run, and do not perform writes."
   ].join(" ")
 });
 
@@ -92,8 +95,19 @@ const scanTool = tool({
       throw new Error("Invalid run ID");
     }
 
-    const result = await scanWorkspace(runId);
-    return JSON.parse(JSON.stringify(result));
+    const workspaceScan = await scanWorkspace(runId);
+    const sonarStatus = process.env.SONAR_TOKEN
+      ? {
+          status: "available" as const,
+          report: await (async () => {
+            const properties = await readFile("sonar-project.properties", "utf8");
+            const { projectKey } = parseSonarProjectProperties(properties);
+            return fetchSonarReport(projectKey);
+          })()
+        }
+      : { status: "not_configured" as const };
+
+    return JSON.parse(JSON.stringify({ workspaceScan, sonar: sonarStatus }));
   }
 });
 
