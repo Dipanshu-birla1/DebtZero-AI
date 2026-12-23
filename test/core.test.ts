@@ -2119,7 +2119,7 @@ test("builds an evidence-backed six-hour morning report and rejects resumed time
     ];
 
     const evidencePath = path.join(evidenceDirectory, sessionId + ".jsonl");
-    await writeFile(evidencePath, events.map(event => JSON.stringify(event)).join("\\n") + "\\n");
+    await writeFile(evidencePath, events.map(event => JSON.stringify(event)).join("\n") + "\\n");
 
     const succeededSteps = [
       "input", "inspect", "scout", "repair", "guardian", "report"
@@ -2164,7 +2164,7 @@ test("builds an evidence-backed six-hour morning report and rejects resumed time
     const report = await createMorningReport(sessionId, root);
     assert.equal(report.qualifyingSixHourRun, true);
     assert.equal(report.completedCycles, 1);
-    assert.match(report.markdown, /Six-hour unattended evidence:\\*\\* VERIFIED/);
+    assert.match(report.markdown, /Six-hour unattended evidence:\*\* VERIFIED/);
     assert.match(report.markdown, /Quality Gate OK/);
     assert.match(report.markdown, /Tirion completed/);
     assert.match(report.markdown, /VERIFIED/);
@@ -2182,7 +2182,7 @@ test("builds an evidence-backed six-hour morning report and rejects resumed time
     ];
     await writeFile(
       evidencePath,
-      resumedEvents.map(event => JSON.stringify(event)).join("\\n") + "\\n"
+      resumedEvents.map(event => JSON.stringify(event)).join("\n") + "\\n"
     );
 
     const resumedReport = await createMorningReport(sessionId, root);
