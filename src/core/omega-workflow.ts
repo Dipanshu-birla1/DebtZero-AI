@@ -7,6 +7,7 @@ import {
   createOmega,
   createOllamaChatProvider,
   defineWorkflow,
+  FileMemoryStore,
   FileWorkflowRunStore,
   inputStep,
   outputStep,
@@ -34,6 +35,10 @@ await mkdir(toolJournalDirectory, { recursive: true });
 const workflowRunStore = new FileWorkflowRunStore(
   path.join(omegaStateDirectory, "workflow-runs.json")
 );
+const memoryStore = new FileMemoryStore(
+  path.join(omegaStateDirectory, "memory.json")
+);
+const workflowSessionId = "debtzero-" + path.basename(process.cwd());
 
 const model = createOllamaChatProvider({
   model: process.env.OLLAMA_MODEL?.trim() || "qwen3:4b-q4_K_M",
@@ -47,7 +52,7 @@ const debtScout = agent({
   id: "debt-scout",
   name: "Debt Scout",
   model: model.id,
-  memory: false,
+  memory: "session",
   tools: [],
   temperature: 0,
   instructions: [
@@ -170,7 +175,8 @@ export const workflow = defineWorkflow({
 
 const omega = createOmega({
   providers: [model],
-  tools: [scanTool, tirionTool]
+  tools: [scanTool, tirionTool],
+  memory: memoryStore
 });
 
 export interface DebtZeroWorkflowOptions {
@@ -241,6 +247,7 @@ export async function runDebtZeroWorkflow(
 
   const input = {
     input: { runId },
+    sessionId: workflowSessionId,
     metadata: { debtzeroRunId: runId }
   };
 
