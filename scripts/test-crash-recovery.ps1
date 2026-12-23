@@ -65,18 +65,50 @@ try {
     $process = Start-Process @launchParameters
 
     $sessionFile = $null
+    $runtimePid = $null
+    $expectedNodePath = [System.IO.Path]::GetFullPath($node)
     $sessionDeadline = (Get-Date).AddSeconds(30)
     while ((Get-Date) -lt $sessionDeadline) {
+        # Start-Process may return the launcher PID while the TypeScript runtime
+        # owns the session from a descendant node.exe process. Resolve the live
+        # process tree and match the persisted owner PID to that exact tree.
+        $allProcesses = @(Get-CimInstance Win32_Process)
+        $descendantPids = [System.Collections.Generic.HashSet[int]]::new()
+        [void]$descendantPids.Add([int]$process.Id)
+        $changed = $true
+        while ($changed) {
+            $changed = $false
+            foreach ($item in $allProcesses) {
+                if (
+                    $descendantPids.Contains([int]$item.ParentProcessId) -and
+                    $descendantPids.Add([int]$item.ProcessId)
+                ) {
+                    $changed = $true
+                }
+            }
+        }
+
         $candidates = Get-ChildItem $sessionDirectory -Filter "*.json" -ErrorAction SilentlyContinue |
             Where-Object { $_.LastWriteTime -ge $launchTime.AddSeconds(-1) } |
             Sort-Object LastWriteTime -Descending
         foreach ($candidate in $candidates) {
             try {
                 $candidateState = Get-Content $candidate.FullName -Raw | ConvertFrom-Json
-                if ($candidateState.ownerPid -eq $process.Id) {
-                    $sessionFile = $candidate
-                    $sessionId = [System.IO.Path]::GetFileNameWithoutExtension($candidate.Name)
-                    break
+                $ownerPid = [int]$candidateState.ownerPid
+                if ($descendantPids.Contains($ownerPid)) {
+                    $runtimeInfo = $allProcesses |
+                        Where-Object { [int]$_.ProcessId -eq $ownerPid } |
+                        Select-Object -First 1
+                    if (
+                        $runtimeInfo -and
+                        $runtimeInfo.ExecutablePath -and
+                        [System.IO.Path]::GetFullPath($runtimeInfo.ExecutablePath) -ieq $expectedNodePath
+                    ) {
+                        $sessionFile = $candidate
+                        $sessionId = [System.IO.Path]::GetFileNameWithoutExtension($candidate.Name)
+                        $runtimePid = $ownerPid
+                        break
+                    }
                 }
             } catch { }
         }
@@ -89,8 +121,8 @@ try {
         }
         Start-Sleep -Milliseconds 250
     }
-    if (!$sessionFile) { throw "Could not identify the session from its persisted owner PID." }
-    Write-Host "Session: $sessionId; PID: $($process.Id)"
+    if (!$sessionFile) { throw "Could not identify a fresh session owned by a verified node.exe descendant of the launcher." }
+    Write-Host "Session: $sessionId; launcher PID: $($process.Id); runtime PID: $runtimePid"
 
     Write-Host "[3/6] Wait for repair-complete / Guardian-not-checkpointed checkpoint." -ForegroundColor Cyan
     $runId = "session-$sessionId-cycle-1"
@@ -136,10 +168,32 @@ try {
     Write-Host "Verified Tirion repair; Guardian output has not been checkpointed. Tool call: $repairToolCallId" -ForegroundColor Green
 
     Write-Host "[4/6] Terminate the verified autonomous PID and verify saved cursor." -ForegroundColor Cyan
-    $processInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $($process.Id)"
-    if (!$processInfo -or $processInfo.CommandLine -notmatch "autonomous\.ts") {
-        throw "PID verification failed. Refusing to terminate a process."
+    $runtimeInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $runtimePid"
+    $currentDescendants = [System.Collections.Generic.HashSet[int]]::new()
+    [void]$currentDescendants.Add([int]$process.Id)
+    $currentProcesses = @(Get-CimInstance Win32_Process)
+    $changed = $true
+    while ($changed) {
+        $changed = $false
+        foreach ($item in $currentProcesses) {
+            if (
+                $currentDescendants.Contains([int]$item.ParentProcessId) -and
+                $currentDescendants.Add([int]$item.ProcessId)
+            ) {
+                $changed = $true
+            }
+        }
     }
+    if (
+        !$runtimeInfo -or
+        !$runtimeInfo.ExecutablePath -or
+        [System.IO.Path]::GetFullPath($runtimeInfo.ExecutablePath) -ine $expectedNodePath -or
+        !$currentDescendants.Contains([int]$runtimePid)
+    ) {
+        throw "Autonomous runtime PID verification failed. Refusing to terminate a process."
+    }
+    # Kill the verified launcher tree, including the node.exe runtime that owns
+    # the session, rather than assuming the launcher PID equals ownerPid.
     & taskkill.exe /PID $process.Id /T /F | Out-Null
     Start-Sleep -Milliseconds 500
     $process.Refresh()
