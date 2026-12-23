@@ -102,7 +102,7 @@ The autonomous workflow runs these steps in order:
 3. **Tirion** — execute the bounded demo repair in `demo-target/src/divide.js`. The worker snapshots the fixture, records an operation journal, enforces the one-file boundary, and runs independent tests.
 4. **Quality Guardian (Omega agent)** — independently review the scan, Scout assessment and Tirion evidence. Its output is a review, not permission to merge.
 
-Both Omega agents use the same local Ollama model sequentially. The default is `qwen3:4b-q4_K_M` with a 4,096-token context window. Override it with `OLLAMA_MODEL` and `OLLAMA_HOST`. No API key is required for a local Ollama server.
+Both Omega agents use the same local Ollama model sequentially. Their session memory is persisted in `.debtzero/omega/memory.json`. The default model is `qwen3:4b-q4_K_M` with a 4,096-token context window. Override it with `OLLAMA_MODEL` and `OLLAMA_HOST`. No API key is required for a local Ollama server.
 
 Set the environment before running:
 
