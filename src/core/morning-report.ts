@@ -69,10 +69,6 @@ function formatTime(value: string | undefined): string {
   return Number.isFinite(parsed) ? new Date(parsed).toISOString() : "invalid timestamp";
 }
 
-function markdownCell(value: string): string {
-  return value.replace(/\|/g, "\\|").replace(/[\r\n]+/g, " ");
-}
-
 async function readJson(filename: string): Promise<JsonRecord> {
   const parsed: unknown = JSON.parse(await readFile(filename, "utf8"));
   const record = asRecord(parsed);
@@ -322,6 +318,11 @@ export async function createMorningReport(
     "## Tirion repairs",
     "",
     ...(repairSummary.length ? repairSummary : ["- No cycle-level Tirion evidence was found."]),
+    "",
+    "## Quality Guardian",
+    "",
+    ...cycles.map(cycle => `- Cycle ${cycle.cycle}: ${cycle.guardianVerdict}.`),
+    ...(cycles.length ? [] : ["- No Guardian evidence was found."]),
     "",
     "## Human attention",
     "",
