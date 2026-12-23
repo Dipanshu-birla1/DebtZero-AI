@@ -93,6 +93,31 @@ Sandbox: local, network none cannot be enforced on this host (no network confine
 
 </details>
 
+## Runtime workflow
+
+The autonomous workflow runs these steps in order:
+
+1. **Inspect** — scan source comments for TODO/FIXME/HACK/XXX markers and, when `SONAR_TOKEN` is configured, retrieve the latest SonarQube Cloud issues and Quality Gate snapshot.
+2. **Debt Scout (Omega agent)** — read-only triage. It must distinguish SonarQube findings from local comment markers and must not invent issue IDs or severities.
+3. **Tirion** — execute the bounded demo repair in `demo-target/src/divide.js`. The worker snapshots the fixture, records an operation journal, enforces the one-file boundary, and runs independent tests.
+4. **Quality Guardian (Omega agent)** — independently review the scan, Scout assessment and Tirion evidence. Its output is a review, not permission to merge.
+
+Both Omega agents use the same local Ollama model sequentially. The default is `qwen3:4b-q4_K_M` with a 4,096-token context window. Override it with `OLLAMA_MODEL` and `OLLAMA_HOST`. No API key is required for a local Ollama server.
+
+Set the environment before running:
+
+```powershell
+$env:OLLAMA_HOST = "http://127.0.0.1:11434"
+$env:OLLAMA_MODEL = "qwen3:4b-q4_K_M"
+$env:SONAR_TOKEN = "<your SonarQube token>"
+$env:TIRION_BIN = "<absolute path to Tirion executable>"
+npm run debtzero:autonomous -- --duration-hours 0.01 --interval-seconds 5 --max-cycles 1
+```
+
+**Current scope boundary:** SonarQube is retrieved as a live findings/Quality Gate snapshot for the Scout and Guardian. The current Tirion worker is still a controlled fixture repair; it does not yet select and patch an arbitrary SonarQube issue path, and the workflow does not trigger a fresh SonarQube analysis after the repair. Do not describe the fixture repair as a Sonar issue being fixed, or the retrieved Quality Gate as a post-repair gate.
+
+Workflow checkpoints are atomically saved at `.debtzero/omega/workflow-checkpoints/<run-id>.json` after every completed superstep. If the process is killed between steps, the next invocation for the same run ID resumes from the latest checkpoint. A step that was in flight may run again; Tirion's operation journal is responsible for reconciling that retry. Completed workflow records are stored in `.debtzero/omega/workflow-runs.json`.
+
 ## Autonomous execution and recovery
 
 The committed `demo-target` directory is an isolated, intentionally defective fixture. Tirion is expected to repair only `demo-target/src/divide.js`; it is not production application code.
