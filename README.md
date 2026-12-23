@@ -29,6 +29,7 @@ Inspect workspace + SonarQube snapshot
 - **Debt Scout:** an Omega agent that prioritizes the supplied evidence. It has no write tools and is instructed not to invent SonarQube issue keys, rules or severities.
 - **Tirion:** runs the controlled fixture task. A durable operation journal records the starting snapshot, attempt count, status and changed files. The worker rejects changes outside the approved fixture file and runs independent Node tests.
 - **Quality Guardian:** a second Omega agent that reviews the scanner output, Scout assessment and Tirion evidence. It cannot edit code or merge a pull request.
+- **Evidence contract:** after Omega finishes, DebtZero derives its authoritative JSON report from structured step outputs. The report distinguishes `sonar.status: not_configured` from a verified zero-issue result, checks that scanner candidate counts match their records, and verifies Tirion's test result and exact changed-file boundary. Agent prose is advisory and cannot override these facts. An invalid evidence contract marks the workflow failed and pauses the autonomous session.
 
 Both agents run sequentially on the same local Ollama model. The model is not loaded twice in parallel.
 
