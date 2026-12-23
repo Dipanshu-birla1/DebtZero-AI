@@ -5,6 +5,7 @@ import {
 import { normalizeSonarHost } from "../src/core/sonar-client.js";
 import { runAutonomousSession } from "../src/core/autonomous-session.js";
 import { runRecoverableTirionRepair } from "../src/core/recoverable-tirion.js";
+import { buildVerifiedWorkflowReport } from "../src/core/evidence-report.js";
 import {
   AgentWorkflowRunner,
   createOmega,
@@ -1903,3 +1904,153 @@ test("wires CLI configuration, workflow execution and result output", async () =
   assert.match(output, /Session ID: saved-run/);
   assert.match(output, /Session result:/);
 });
+
+function createEvidenceContractRun(overrides: {
+  workspaceCandidateCount?: number;
+  workspaceCandidates?: unknown[];
+  sonarStatus?: string;
+  changedFiles?: string[];
+  repairedTests?: string;
+  guardianText?: string;
+} = {}) {
+  const candidates = overrides.workspaceCandidates ?? [];
+  return {
+    status: "succeeded",
+    steps: [
+      {
+        nodeId: "inspect",
+        status: "succeeded",
+        output: {
+          ok: true,
+          content: {
+            workspaceScan: {
+              status: "completed",
+              filesScanned: 18,
+              candidateCount: overrides.workspaceCandidateCount ?? candidates.length,
+              candidates
+            },
+            sonar: {
+              status: overrides.sonarStatus ?? "not_configured"
+            }
+          }
+        }
+      },
+      {
+        nodeId: "scout",
+        status: "succeeded",
+        output: {
+          content: "Candidates: 0. No SonarQube issues found. Workspace markers present."
+        }
+      },
+      {
+        nodeId: "repair",
+        status: "succeeded",
+        output: {
+          ok: true,
+          content: {
+            status: "completed",
+            baselineTests: "failed as expected",
+            repairedTests: overrides.repairedTests ?? "passed",
+            changedFiles: overrides.changedFiles ?? ["src/divide.js"]
+          }
+        }
+      },
+      {
+        nodeId: "guardian",
+        status: "succeeded",
+        output: {
+          content: overrides.guardianText ??
+            "PASS\\nThe controlled fixture repair completed successfully."
+        }
+      },
+      {
+        nodeId: "report",
+        status: "succeeded",
+        output: "model-authored final report"
+      }
+    ]
+  };
+}
+
+test("authoritative report separates missing Sonar data from zero workspace markers", () => {
+  const result = buildVerifiedWorkflowReport(createEvidenceContractRun());
+  const report = JSON.parse(result.output) as {
+    verdict: string;
+    sonar: { status: string; issueAssessment: string };
+    workspaceScan: { candidateCount: number; interpretation: string };
+    warnings: string[];
+    agentReviews: {
+      qualityGuardian: { narrativeAuthority: string; declaredVerdict: string };
+    };
+  };
+
+  assert.equal(result.workflowStatus, "succeeded");
+  assert.equal(report.verdict, "PASS");
+  assert.equal(report.sonar.status, "not_configured");
+  assert.equal(report.sonar.issueAssessment, "not_assessed");
+  assert.equal(report.workspaceScan.candidateCount, 0);
+  assert.match(report.workspaceScan.interpretation, /zero/);
+  assert.ok(report.warnings.some(warning => /no conclusion about SonarQube issues/i.test(warning)));
+  assert.equal(report.agentReviews.qualityGuardian.narrativeAuthority, "advisory_only");
+  assert.equal(report.agentReviews.qualityGuardian.declaredVerdict, "PASS");
+  assert.equal(result.output.includes("No SonarQube issues found"), false);
+  assert.equal(result.output.includes("Workspace markers present"), false);
+});
+
+test("rejects workspace scan evidence with an inconsistent candidate count", () => {
+  const result = buildVerifiedWorkflowReport(createEvidenceContractRun({
+    workspaceCandidateCount: 1,
+    workspaceCandidates: []
+  }));
+  const report = JSON.parse(result.output) as {
+    verdict: string;
+    failures: string[];
+  };
+
+  assert.equal(result.workflowStatus, "failed");
+  assert.equal(report.verdict, "NOT_VERIFIED");
+  assert.ok(report.failures.some(failure => /internally inconsistent/.test(failure)));
+});
+
+test("rejects Tirion evidence that changes a file outside the approved fixture", () => {
+  const result = buildVerifiedWorkflowReport(createEvidenceContractRun({
+    changedFiles: ["src/divide.js", "src/other.js"]
+  }));
+  const report = JSON.parse(result.output) as {
+    verdict: string;
+    failures: string[];
+  };
+
+  assert.equal(result.workflowStatus, "failed");
+  assert.equal(report.verdict, "NOT_VERIFIED");
+  assert.ok(report.failures.some(failure => /Tirion evidence/.test(failure)));
+});
+
+test("rejects Tirion evidence when independent tests did not pass", () => {
+  const result = buildVerifiedWorkflowReport(createEvidenceContractRun({
+    repairedTests: "failed"
+  }));
+  const report = JSON.parse(result.output) as {
+    verdict: string;
+    failures: string[];
+  };
+
+  assert.equal(result.workflowStatus, "failed");
+  assert.equal(report.verdict, "NOT_VERIFIED");
+  assert.ok(report.failures.some(failure => /Tirion evidence/.test(failure)));
+});
+
+test("rejects a non-PASS Quality Guardian verdict", () => {
+  const result = buildVerifiedWorkflowReport(createEvidenceContractRun({
+    guardianText: "NOT VERIFIED\\nMore evidence is required."
+  }));
+  const report = JSON.parse(result.output) as {
+    verdict: string;
+    failures: string[];
+  };
+
+  assert.equal(result.workflowStatus, "failed");
+  assert.equal(report.verdict, "NOT_VERIFIED");
+  assert.ok(report.failures.some(failure => /Guardian did not declare PASS/.test(failure)));
+});
+
