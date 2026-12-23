@@ -22,6 +22,7 @@ interface CycleSummary {
   qualityGate: string;
   issueCount: number | null;
   repairStatus: string;
+  repairVerified: boolean;
   baselineTests: string;
   repairedTests: string;
   changedFiles: string[];
@@ -134,6 +135,7 @@ function cycleSummary(
       qualityGate: "not recorded",
       issueCount: null,
       repairStatus: "not recorded",
+      repairVerified: false,
       baselineTests: "not recorded",
       repairedTests: "not recorded",
       changedFiles: [],
@@ -181,6 +183,11 @@ function cycleSummary(
     const repairNode = asRecord(nodes?.repair);
     const repair = asRecord(repairNode?.content);
     summary.repairStatus = textValue(repair?.status);
+    summary.repairVerified = (
+      summary.repairStatus === "completed" && repair?.repairedTests === "passed"
+    ) || (
+      summary.repairStatus === "already-complete" && repair?.repairedTests === "already-passed"
+    );
     summary.baselineTests = textValue(repair?.baselineTests);
     summary.repairedTests = textValue(repair?.repairedTests);
     summary.changedFiles = Array.isArray(repair?.changedFiles)
@@ -241,16 +248,6 @@ export async function createMorningReport(
   const completedCycles = events.filter(event => event.type === "cycle.completed").length;
   const sessionCompleted = session.status === "completed";
   const sixHoursElapsed = elapsedMs >= 6 * 60 * 60 * 1000;
-  const qualifyingSixHourRun =
-    sessionCompleted &&
-    sixHoursElapsed &&
-    hasStartEvent &&
-    hasCompletionEvent &&
-    !hasResumeEvent &&
-    !hasResumedCycle &&
-    !hasPauseEvent &&
-    !hasFailedCycle &&
-    completedCycles > 0;
 
   const cycleNumbers = [...new Set(
     events
@@ -265,12 +262,64 @@ export async function createMorningReport(
 
   const resumedCycles = cycles.filter(cycle => cycle.resumed).length;
   const failures = events.filter(event => event.type === "cycle.failed").length;
-  const sonarSummary = cycles.map(cycle =>
-    `- Cycle ${cycle.cycle}: SonarQube ${cycle.sonarStatus}; Quality Gate ${cycle.qualityGate}; issues ${cycle.issueCount === null ? "not reported" : cycle.issueCount}.`
+  const cycleEvidenceComplete =
+    cycles.length === completedCycles &&
+    cycles.length > 0 &&
+    cycles.every(cycle =>
+      Boolean(cycle.startedAt) &&
+      Boolean(cycle.completedAt) &&
+      cycle.checkpointAvailable &&
+      cycle.workflowStepsComplete
+    );
+  const qualifyingSixHourRun =
+    sessionCompleted &&
+    sixHoursElapsed &&
+    hasStartEvent &&
+    hasCompletionEvent &&
+    !hasResumeEvent &&
+    !hasResumedCycle &&
+    !hasPauseEvent &&
+    !hasFailedCycle &&
+    cycleEvidenceComplete;
+
+  const sonarStatuses = [...new Set(cycles.map(cycle => cycle.sonarStatus))];
+  const qualityGateStatuses = [...new Set(cycles.map(cycle => cycle.qualityGate))];
+  const reportedIssueCounts = cycles
+    .map(cycle => cycle.issueCount)
+    .filter((value): value is number => value !== null);
+  const sonarSummary = [
+    `- Snapshots with checkpoints: ${cycles.filter(cycle => cycle.checkpointAvailable).length}/${cycles.length}.`,
+    `- SonarQube integration status: ${sonarStatuses.length ? sonarStatuses.join(", ") : "no cycle evidence"}.`,
+    `- Quality Gate statuses: ${qualityGateStatuses.length ? qualityGateStatuses.join(", ") : "not reported"}.`,
+    `- Issue count(s) reported: ${reportedIssueCounts.length ? [...new Set(reportedIssueCounts)].join(", ") : "not available"}.`
+  ];
+
+  const successfulRepairs = cycles.filter(cycle =>
+    cycle.repairStatus === "completed" && cycle.repairedTests === "passed"
   );
-  const repairSummary = cycles.map(cycle =>
-    `- Cycle ${cycle.cycle}: Tirion ${cycle.repairStatus}; baseline tests ${cycle.baselineTests}; repaired tests ${cycle.repairedTests}; changed files: ${cycle.changedFiles.length ? cycle.changedFiles.map(file => "`" + file + "`").join(", ") : "not recorded"}.`
+  const alreadyHealthyCycles = cycles.filter(cycle =>
+    cycle.repairStatus === "already-complete" && cycle.repairedTests === "already-passed"
   );
+  const unverifiedRepairCycles = cycles.filter(cycle => !cycle.repairVerified);
+  const changedFiles = [...new Set(successfulRepairs.flatMap(cycle => cycle.changedFiles))];
+  const repairSummary = [
+    `- Successful fixture repairs with passing tests: ${successfulRepairs.length}.`,
+    `- Later already-healthy checks (no new edit required): ${alreadyHealthyCycles.length}.`,
+    `- Cycles with unverified repair evidence: ${unverifiedRepairCycles.length}.`,
+    `- Files changed by verified repairs: ${changedFiles.length ? changedFiles.map(file => "`" + file + "`").join(", ") : "none recorded"}.`
+  ];
+
+  const guardianCounts = new Map<string, number>();
+  for (const cycle of cycles) {
+    guardianCounts.set(
+      cycle.guardianVerdict,
+      (guardianCounts.get(cycle.guardianVerdict) ?? 0) + 1
+    );
+  }
+  const guardianSummary = [...guardianCounts.entries()].map(
+    ([verdict, count]) => `- ${verdict}: ${count} cycle(s).`
+  );
+
   const recoverySummary = hasResumeEvent || hasResumedCycle || resumedCycles > 0
     ? `${resumedCycles} cycle(s) resumed; ${events.filter(event => event.type === "session.resumed").length} session resume event(s) recorded.`
     : "No session or cycle resume event was recorded.";
@@ -280,14 +329,14 @@ export async function createMorningReport(
   if (!sixHoursElapsed) attention.push("The recorded session window is shorter than six hours.");
   if (!hasStartEvent || !hasCompletionEvent) attention.push("The event log is missing a session start or completion marker.");
   if (hasResumeEvent || hasResumedCycle || hasPauseEvent || hasFailedCycle) attention.push("The log records a resume, pause or failed cycle; uninterrupted unattended time is not proven.");
-  if (cycles.some(cycle => !cycle.checkpointAvailable || !cycle.workflowStepsComplete)) {
-    attention.push("At least one cycle lacks a complete, verifiable Omega checkpoint.");
+  if (!cycleEvidenceComplete) {
+    attention.push("One or more completed cycles lack a matching start event or a complete Omega checkpoint.");
   }
   if (cycles.some(cycle => cycle.sonarStatus !== "available" || cycle.qualityGate !== "OK")) {
     attention.push("At least one cycle does not have an available SonarQube snapshot with a passing Quality Gate.");
   }
-  if (cycles.some(cycle => cycle.repairStatus !== "completed" || cycle.repairedTests !== "passed")) {
-    attention.push("At least one cycle does not show a completed Tirion repair with passing independent tests.");
+  if (unverifiedRepairCycles.length > 0) {
+    attention.push(`${unverifiedRepairCycles.length} cycle(s) do not show a verified Tirion result or an already-healthy fixture.`);
   }
   if (failures > 0) attention.push(`${failures} failed cycle event(s) were recorded.`);
   if (attention.length === 0) attention.push("No outstanding evidence warnings were detected by this report generator.");
@@ -324,7 +373,7 @@ export async function createMorningReport(
     "## Quality Guardian",
     "",
     ...cycles.map(cycle => `- Cycle ${cycle.cycle}: ${cycle.guardianVerdict}.`),
-    ...(cycles.length ? [] : ["- No Guardian evidence was found."]),
+    ...(guardianSummary.length ? guardianSummary : ["- No Guardian evidence was found."]),
     "",
     "## Human attention",
     "",
