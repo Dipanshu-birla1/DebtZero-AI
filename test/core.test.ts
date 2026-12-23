@@ -1992,7 +1992,7 @@ test("authoritative report separates missing Sonar data from zero workspace mark
   assert.equal(report.workspaceScan.candidateCount, 0);
   assert.match(report.workspaceScan.interpretation, /zero/);
   assert.ok(report.warnings.some(warning => /no conclusion about SonarQube issues/i.test(warning)));
-  assert.equal(report.agentReviews.qualityGuardian.narrativeAuthority, "advisory_only");
+  assert.equal(report.agentReviews.qualityGuardian.narrativeAuthority, "advisory_veto_only");
   assert.equal(report.agentReviews.qualityGuardian.declaredVerdict, "PASS");
   assert.equal(result.output.includes("No SonarQube issues found"), false);
   assert.equal(result.output.includes("Workspace markers present"), false);
@@ -2052,7 +2052,7 @@ test("rejects a non-PASS Quality Guardian verdict", () => {
 
   assert.equal(result.workflowStatus, "failed");
   assert.equal(report.verdict, "NOT_VERIFIED");
-  assert.ok(report.failures.some(failure => /Guardian did not declare PASS/.test(failure)));
+  assert.ok(report.failures.some(failure => /Quality Guardian returned a non-PASS recommendation/.test(failure)));
 });
 
 
