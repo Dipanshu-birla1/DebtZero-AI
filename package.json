@@ -14,7 +14,9 @@
     "debtzero:repair": "tsx src/index.ts",
     "sonar:report": "tsx scripts/sonar-report.ts",
     "test": "tsx --test test/core.test.ts",
-    "test:coverage": "c8 --all --include=src/core/**/*.ts --exclude=src/core/omega-workflow.ts --reporter=text --reporter=lcov tsx --test test/core.test.ts"
+    "test:coverage": "c8 --all --include=src/core/**/*.ts --exclude=src/core/omega-workflow.ts --reporter=text --reporter=lcov tsx --test test/core.test.ts",
+    "debtzero:autonomous": "tsx src/autonomous.ts",
+    "debtzero:morning-report": "tsx scripts/morning-report.ts"
   },
   "dependencies": {
     "@future-agi/omega-core": "1.9.0"
