@@ -120,6 +120,18 @@ npm run test:coverage
 
 The GitHub Actions workflow also runs TypeScript validation, unit tests/coverage and SonarQube Cloud analysis on pull requests. See [the project Actions runs](https://github.com/Dipanshu-birla1/DebtZero-AI/actions).
 
+## Morning handover report
+
+After a session finishes, generate a readable evidence-based report:
+
+```powershell
+npm run debtzero:morning-report -- --session <session-id>
+```
+
+The command writes `reports/morning-<session-id>.md`. It summarizes the session window, completed and failed cycles, recovery events, SonarQube snapshots, Tirion test outcomes, changed files and Quality Guardian review. It reads the persisted session state, append-only JSONL log and Omega workflow checkpoints; it does not ask a model to invent a summary.
+
+The report marks six-hour unattended evidence as `VERIFIED` only when the session is completed, its event log has start and completion markers, at least one cycle completed, the recorded window is at least six hours, and there are no pause, resume or failed-cycle events. A resumed crash-recovery smoke test is intentionally not treated as an uninterrupted six-hour run. Missing or incomplete SonarQube evidence remains visible as a warning, not a pass.
+
 ## Current limitations
 
 1. **Sonar-to-Tirion mapping is not complete.** SonarQube issues are visible to the Scout and Guardian, but the current worker still repairs the fixed demo fixture rather than an arbitrary issue-selected source path.
