@@ -228,7 +228,11 @@ async function saveWorkflowCheckpoint(
   runId: string,
   event: AgentWorkflowStreamEvent
 ): Promise<void> {
-  if (event.kind !== "workflow.checkpointed" || !event.checkpoint) return;
+  if (
+    event.kind !== "workflow.checkpointed" ||
+    !event.checkpoint ||
+    event.checkpoint.phase !== "after_superstep"
+  ) return;
 
   const target = checkpointPath(runId);
   const temporary = target + ".tmp";
