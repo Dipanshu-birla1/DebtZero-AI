@@ -6,6 +6,7 @@ import { normalizeSonarHost } from "../src/core/sonar-client.js";
 import { runAutonomousSession } from "../src/core/autonomous-session.js";
 import { runRecoverableTirionRepair } from "../src/core/recoverable-tirion.js";
 import { buildVerifiedWorkflowReport } from "../src/core/evidence-report.js";
+import { createMorningReport } from "../src/core/morning-report.js";
 import {
   AgentWorkflowRunner,
   createOmega,
@@ -2054,3 +2055,140 @@ test("rejects a non-PASS Quality Guardian verdict", () => {
   assert.ok(report.failures.some(failure => /Guardian did not declare PASS/.test(failure)));
 });
 
+
+
+test("builds an evidence-backed six-hour morning report and rejects resumed time as uninterrupted", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "debtzero-morning-report-"));
+  const sessionId = "morning-report-test";
+  const runId = `session-${sessionId}-cycle-1`;
+  const startedAt = "2026-12-23T00:00:00.000Z";
+  const completedAt = "2026-12-23T06:10:00.000Z";
+  const sessionDirectory = path.join(root, ".debtzero", "sessions");
+  const evidenceDirectory = path.join(root, "evidence", "autonomous");
+  const checkpointDirectory = path.join(
+    root, ".debtzero", "omega", "workflow-checkpoints"
+  );
+
+  try {
+    await mkdir(sessionDirectory, { recursive: true });
+    await mkdir(evidenceDirectory, { recursive: true });
+    await mkdir(checkpointDirectory, { recursive: true });
+
+    await writeFile(
+      path.join(sessionDirectory, sessionId + ".json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        sessionId,
+        status: "completed",
+        startedAt,
+        updatedAt: completedAt,
+        deadlineAt: Date.parse(completedAt),
+        intervalMs: 5000,
+        completedCycles: 1,
+        nextCycle: 2,
+        activeCycle: null,
+        nextCycleAt: null,
+        ownerPid: 1234
+      })
+    );
+
+    const events = [
+      { timestamp: startedAt, sessionId, type: "session.started" },
+      {
+        timestamp: "2026-12-23T00:00:01.000Z",
+        sessionId,
+        type: "cycle.started",
+        cycle: 1,
+        runId,
+        resumed: false
+      },
+      {
+        timestamp: "2026-12-23T00:00:30.000Z",
+        sessionId,
+        type: "cycle.completed",
+        cycle: 1,
+        runId,
+        workflowStatus: "succeeded"
+      },
+      {
+        timestamp: completedAt,
+        sessionId,
+        type: "session.completed",
+        completedCycles: 1
+      }
+    ];
+
+    const evidencePath = path.join(evidenceDirectory, sessionId + ".jsonl");
+    await writeFile(evidencePath, events.map(event => JSON.stringify(event)).join("\\n") + "\\n");
+
+    const succeededSteps = [
+      "input", "inspect", "scout", "repair", "guardian", "report"
+    ].map(nodeId => ({ nodeId, status: "succeeded" }));
+    const checkpoint = {
+      phase: "after_superstep",
+      state: {
+        steps: succeededSteps,
+        nodes: {
+          inspect: {
+            content: {
+              workspaceScan: { status: "completed", filesScanned: 19, candidateCount: 0 },
+              sonar: {
+                status: "available",
+                report: {
+                  qualityGate: { status: "OK" },
+                  issueCount: 0
+                }
+              }
+            }
+          },
+          scout: { content: "No eligible debt candidates." },
+          repair: {
+            content: {
+              status: "completed",
+              baselineTests: "failed as expected",
+              repairedTests: "passed",
+              changedFiles: ["src/divide.js"]
+            }
+          },
+          guardian: { content: "PASS\\nEvidence reviewed." },
+          report: "Completed."
+        }
+      }
+    };
+
+    await writeFile(
+      path.join(checkpointDirectory, runId + ".json"),
+      JSON.stringify(checkpoint)
+    );
+
+    const report = await createMorningReport(sessionId, root);
+    assert.equal(report.qualifyingSixHourRun, true);
+    assert.equal(report.completedCycles, 1);
+    assert.match(report.markdown, /Six-hour unattended evidence:\\*\\* VERIFIED/);
+    assert.match(report.markdown, /Quality Gate OK/);
+    assert.match(report.markdown, /Tirion completed/);
+    assert.match(report.markdown, /VERIFIED/);
+
+    const resumedEvents = [
+      ...events.slice(0, 2),
+      {
+        timestamp: "2026-12-23T03:00:00.000Z",
+        sessionId,
+        type: "session.resumed",
+        completedCycles: 0,
+        activeCycle: 1
+      },
+      ...events.slice(2)
+    ];
+    await writeFile(
+      evidencePath,
+      resumedEvents.map(event => JSON.stringify(event)).join("\\n") + "\\n"
+    );
+
+    const resumedReport = await createMorningReport(sessionId, root);
+    assert.equal(resumedReport.qualifyingSixHourRun, false);
+    assert.match(resumedReport.markdown, /resume, pause or failed cycle/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
