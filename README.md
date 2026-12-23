@@ -101,7 +101,7 @@ After `npm ci` and with Ollama and Tirion available, run the guarded process-kil
 powershell -ExecutionPolicy Bypass -File scripts/test-crash-recovery.ps1
 ```
 
-The script verifies that the fixture begins with failing tests, starts a one-cycle Omega session, waits for a persisted checkpoint proving Tirion finished while Guardian has not started, and terminates only the verified autonomous process PID. It then resumes the same session and checks that Guardian and the final report complete while the original Tirion tool-call ID remains unchanged. This proves the completed repair step was not repeated.
+The script verifies that the fixture begins with failing tests, starts a one-cycle Omega session, waits for a persisted checkpoint proving Tirion finished and Guardian output has not yet been checkpointed, and terminates only the verified autonomous process tree. It then resumes the same session and checks that Guardian and the final report complete while the original Tirion tool-call ID remains unchanged. This proves the completed repair step was not repeated.
 
 The test restores the fixture's exact original bytes in a `finally` block. It keeps the generated session, checkpoint and JSONL evidence for inspection. It is a short recovery demonstration only; it is **not** the required uninterrupted six-hour run.
 
