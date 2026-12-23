@@ -20,6 +20,7 @@ import {
 import { scanWorkspace } from "./scan-workspace.js";
 import { runRecoverableTirionRepair } from "./recoverable-tirion.js";
 import { fetchSonarReport, parseSonarProjectProperties } from "./sonar-client.js";
+import { buildVerifiedWorkflowReport } from "./evidence-report.js";
 
 const omegaStateDirectory = path.resolve(".debtzero", "omega");
 const checkpointDirectory = path.join(omegaStateDirectory, "workflow-checkpoints");
@@ -270,11 +271,18 @@ export async function runDebtZeroWorkflow(
     ? await runner.resume(workflow.workflow, input, { checkpoint })
     : await runner.run(workflow.workflow, input);
 
+  const evidenceReport = buildVerifiedWorkflowReport(result);
+  const persistedResult = {
+    ...result,
+    status: evidenceReport.workflowStatus,
+    output: evidenceReport.output
+  };
+
   await workflowRunStore.save({
     workflow: workflow.workflow,
     input,
-    run: result
+    run: persistedResult
   });
 
-  return result;
+  return persistedResult;
 }
