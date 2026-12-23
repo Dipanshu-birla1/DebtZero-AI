@@ -2119,7 +2119,7 @@ test("builds an evidence-backed six-hour morning report and rejects resumed time
     ];
 
     const evidencePath = path.join(evidenceDirectory, sessionId + ".jsonl");
-    await writeFile(evidencePath, events.map(event => JSON.stringify(event)).join("\n") + "\\n");
+    await writeFile(evidencePath, events.map(event => JSON.stringify(event)).join("\n") + "\n");
 
     const succeededSteps = [
       "input", "inspect", "scout", "repair", "guardian", "report"
@@ -2150,7 +2150,7 @@ test("builds an evidence-backed six-hour morning report and rejects resumed time
               changedFiles: ["src/divide.js"]
             }
           },
-          guardian: { content: "PASS\\nEvidence reviewed." },
+          guardian: { content: "PASS\nEvidence reviewed." },
           report: "Completed."
         }
       }
@@ -2182,7 +2182,7 @@ test("builds an evidence-backed six-hour morning report and rejects resumed time
     ];
     await writeFile(
       evidencePath,
-      resumedEvents.map(event => JSON.stringify(event)).join("\n") + "\\n"
+      resumedEvents.map(event => JSON.stringify(event)).join("\n") + "\n"
     );
 
     const resumedReport = await createMorningReport(sessionId, root);
