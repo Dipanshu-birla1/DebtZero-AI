@@ -6,8 +6,8 @@ import { normalizeSonarHost } from "../src/core/sonar-client.js";
 import { runAutonomousSession } from "../src/core/autonomous-session.js";
 import { runRecoverableTirionRepair } from "../src/core/recoverable-tirion.js";
 import {
+  AgentWorkflowRunner,
   createOmega,
-  createWorkflowCheckpointer,
   defineWorkflow,
   FileWorkflowRunStore,
   inputStep,
@@ -769,29 +769,41 @@ test("aborts a child process when the worker signal is cancelled", async () => {
 });
 
 
-test("resumes a persisted Omega workflow without replaying a completed tool", async () => {
+test("resumes an Omega workflow from an atomic checkpoint in a fresh runner", async () => {
   const root = await mkdtemp(
-    path.join(os.tmpdir(), "debtzero-omega-store-")
+    path.join(os.tmpdir(), "debtzero-omega-runner-resume-")
   );
   const previousJournalDirectory = process.env.OMEGA_TOOL_JOURNAL_DIR;
   const journalDirectory = path.join(root, "tool-journal");
-  let toolCalls = 0;
+  const checkpointFile = path.join(root, "latest-checkpoint.json");
+  let inspectCalls = 0;
+  let repairCalls = 0;
 
   try {
     await mkdir(journalDirectory, { recursive: true });
     process.env.OMEGA_TOOL_JOURNAL_DIR = journalDirectory;
 
+    const inspectTool = tool({
+      name: "durable_inspect_test",
+      description: "A deterministic inspection step completed before the simulated crash.",
+      inputSchema: { item: "string" },
+      annotations: { idempotent: true },
+      execute: async ({ item }: { item: string }) => {
+        inspectCalls++;
+        return { inspected: item };
+      }
+    });
+
     const repairTool = tool({
       name: "durable_repair_test",
-      description: "A deterministic tool used to verify durable workflow resume.",
-      inputSchema: {
-        item: "string"
-      },
-      annotations: {
-        idempotent: true
-      },
+      description: "A deterministic repair step that fails once, then succeeds after resume.",
+      inputSchema: { item: "string" },
+      annotations: { idempotent: true },
       execute: async ({ item }: { item: string }) => {
-        toolCalls++;
+        repairCalls++;
+        if (repairCalls === 1) {
+          throw new Error("simulated process loss during repair");
+        }
         return { accepted: item === "resume-me" };
       }
     });
@@ -800,10 +812,11 @@ test("resumes a persisted Omega workflow without replaying a completed tool", as
       name: "Durable Resume Test",
       steps: [
         inputStep(),
+        toolStep("inspect", inspectTool, {
+          arguments: { item: "{{input.item}}" }
+        }),
         toolStep("repair", repairTool, {
-          arguments: {
-            item: "{{input.item}}"
-          }
+          arguments: { item: "{{input.item}}" }
         }),
         outputStep("report", {
           inputFrom: "nodes.repair.content"
@@ -811,39 +824,51 @@ test("resumes a persisted Omega workflow without replaying a completed tool", as
       ]
     });
 
-    const store = new FileWorkflowRunStore(
-      path.join(root, "workflow-runs.json")
-    );
-    const checkpointer = createWorkflowCheckpointer({
-      store,
-      durability: "sync"
+    const saveCheckpoint = async (event: {
+      kind: string;
+      checkpoint?: unknown;
+    }) => {
+      if (event.kind !== "workflow.checkpointed" || !event.checkpoint) return;
+      const temporary = checkpointFile + ".tmp";
+      await writeFile(temporary, JSON.stringify(event.checkpoint), "utf8");
+      await rename(temporary, checkpointFile);
+    };
+
+    const input = { input: { item: "resume-me" } };
+    const firstApp = createOmega({ tools: [inspectTool, repairTool] });
+    const firstRunner = new AgentWorkflowRunner({
+      runtime: firstApp.runtime,
+      onEvent: saveCheckpoint
     });
-    const app = createOmega({ tools: [repairTool] });
 
-    const first = await app.runWorkflow(
-      flow,
-      { item: "resume-me" },
-      {
-        threadId: "durable-resume-test",
-        checkpointer,
-        breakpoints: { after: ["repair"] }
-      }
-    );
+    const interrupted = await firstRunner.run(flow.workflow, input);
+    assert.equal(interrupted.status, "failed");
+    assert.equal(inspectCalls, 1);
+    assert.equal(repairCalls, 1);
 
-    assert.equal(first.status, "waiting");
-    assert.equal(toolCalls, 1);
+    const savedCheckpoint = JSON.parse(
+      await readFile(checkpointFile, "utf8")
+    ) as { phase: string; nextNodeIds: string[] };
 
-    const resumed = await app.runWorkflow(
-      flow,
-      { item: "resume-me" },
-      {
-        threadId: "durable-resume-test",
-        checkpointer
-      }
+    assert.equal(savedCheckpoint.phase, "after_superstep");
+    assert.ok(savedCheckpoint.nextNodeIds.includes("repair"));
+
+    // Recreate the app and runner to model a new process after restart.
+    const restartedApp = createOmega({ tools: [inspectTool, repairTool] });
+    const restartedRunner = new AgentWorkflowRunner({
+      runtime: restartedApp.runtime,
+      onEvent: saveCheckpoint
+    });
+    const resumed = await restartedRunner.resume(
+      flow.workflow,
+      input,
+      { checkpoint: savedCheckpoint as never }
     );
 
     assert.equal(resumed.status, "succeeded");
-    assert.equal(toolCalls, 1);
+    assert.equal(inspectCalls, 1);
+    assert.equal(repairCalls, 2);
+    assert.deepEqual(resumed.output, { accepted: true });
   } finally {
     if (previousJournalDirectory === undefined) {
       delete process.env.OMEGA_TOOL_JOURNAL_DIR;
@@ -854,7 +879,6 @@ test("resumes a persisted Omega workflow without replaying a completed tool", as
     await rm(root, { recursive: true, force: true });
   }
 });
-
 
 test("scopes Sonar quality gate and issue queries to a pull request", async () => {
   const requestedUrls: URL[] = [];
