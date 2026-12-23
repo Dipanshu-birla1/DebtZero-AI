@@ -2213,7 +2213,7 @@ test("builds an evidence-backed six-hour morning report and rejects resumed time
     );
     const multiCycleReport = await createMorningReport(sessionId, root);
     assert.equal(multiCycleReport.qualifyingSixHourRun, true);
-    assert.match(multiCycleReport.markdown, /Already-healthy checks .*: 1/);
+    assert.match(multiCycleReport.markdown, /already-healthy checks .*: 1/);
     assert.match(multiCycleReport.markdown, /unverified repair evidence: 0/);
 
     const resumedEvents = [
