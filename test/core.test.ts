@@ -2211,6 +2211,10 @@ test("builds an evidence-backed six-hour morning report and rejects resumed time
       path.join(checkpointDirectory, runId2 + ".json"),
       JSON.stringify(alreadyHealthyCheckpoint)
     );
+    await writeFile(
+      evidencePath,
+      events.map(event => JSON.stringify(event)).join("\n") + "\n"
+    );
     const multiCycleReport = await createMorningReport(sessionId, root);
     assert.equal(multiCycleReport.qualifyingSixHourRun, true);
     assert.match(multiCycleReport.markdown, /already-healthy checks .*: 1/);
