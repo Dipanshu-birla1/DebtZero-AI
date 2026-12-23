@@ -111,7 +111,7 @@ export function buildVerifiedWorkflowReport(runValue: unknown): VerifiedWorkflow
     guardianText?.match(/^\s*(PASS|FAIL|NOT VERIFIED)\b/i)?.[1]?.toUpperCase() ??
     "UNSPECIFIED";
   if (guardianDeclaredVerdict !== "PASS") {
-    failures.push("Quality Guardian did not declare PASS.");
+    failures.push("Quality Guardian returned a non-PASS recommendation; human review is required.");
   }
 
   const repairOutput = asRecord(repairStep?.output);
@@ -169,7 +169,7 @@ export function buildVerifiedWorkflowReport(runValue: unknown): VerifiedWorkflow
       workspaceInspection: stepSucceeded(inspectStep) && inspectOutput?.ok === true,
       debtScoutExecution: stepSucceeded(scoutStep) && Boolean(scoutText),
       tirionRepair: completedRepair || alreadyComplete,
-      qualityGuardianExecution: stepSucceeded(guardianStep) && guardianDeclaredVerdict === "PASS",
+      qualityGuardianExecution: stepSucceeded(guardianStep) && Boolean(guardianText),
       finalReportStep: stepSucceeded(reportStep)
     },
     workspaceScan: validScan
@@ -199,12 +199,12 @@ export function buildVerifiedWorkflowReport(runValue: unknown): VerifiedWorkflow
     agentReviews: {
       debtScout: {
         execution: stepSucceeded(scoutStep) ? "succeeded" : "failed",
-        narrativeAuthority: "advisory_only"
+        narrativeAuthority: "advisory_veto_only"
       },
       qualityGuardian: {
         execution: stepSucceeded(guardianStep) ? "succeeded" : "failed",
         declaredVerdict: guardianDeclaredVerdict,
-        narrativeAuthority: "advisory_only"
+        narrativeAuthority: "advisory_veto_only"
       }
     },
     warnings: [
