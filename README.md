@@ -121,6 +121,10 @@ Only `after_superstep` checkpoints are retained for recovery. If a process stops
 
 The workflow never auto-merges code. A successful agent review is not a substitute for independent tests, the SonarQube Quality Gate, or human review.
 
+## Demo and judging walkthrough
+
+See [DEMO.md](DEMO.md) for a timed recording script (under three minutes), the exact commands, the recommended screen order and the evidence to show. The guide explicitly separates the smoke test, crash-recovery test and uninterrupted six-hour run so they are not presented as interchangeable proof.
+
 ## Validation
 
 Run the checks locally:
