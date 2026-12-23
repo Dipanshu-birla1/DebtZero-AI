@@ -36,11 +36,20 @@ try {
     Write-Host "[1/6] Verify the fixture has failing baseline tests." -ForegroundColor Cyan
     Push-Location (Join-Path $project "demo-target")
     try {
-        & $node --test
+        $baselineOutput = @(& $node --test 2>&1)
         $baselineExit = $LASTEXITCODE
+        $baselineText = $baselineOutput -join [Environment]::NewLine
+        Write-Host $baselineText
     }
     finally { Pop-Location }
-    if ($baselineExit -eq 0) { throw "Fixture already passes; refusing to claim a repair test." }
+    if (
+        $baselineExit -eq 0 -or
+        $baselineText -notmatch "rejects division by zero" -or
+        $baselineText -notmatch "rejects non-finite operands" -or
+        $baselineText -notmatch "fail\s+[1-9]"
+    ) {
+        throw "The fixture did not fail for the two expected reasons. Refusing to run the recovery test."
+    }
 
     Write-Host "[2/6] Launch a one-cycle autonomous session." -ForegroundColor Cyan
     $launchTime = Get-Date
@@ -83,7 +92,7 @@ try {
     if (!$sessionFile) { throw "Could not identify the session from its persisted owner PID." }
     Write-Host "Session: $sessionId; PID: $($process.Id)"
 
-    Write-Host "[3/6] Wait for repair-complete / Guardian-not-started checkpoint." -ForegroundColor Cyan
+    Write-Host "[3/6] Wait for repair-complete / Guardian-not-checkpointed checkpoint." -ForegroundColor Cyan
     $runId = "session-$sessionId-cycle-1"
     $checkpointPath = Join-Path $checkpointDirectory ($runId + ".json")
     $boundaryDeadline = (Get-Date).AddMinutes(5)
@@ -124,14 +133,14 @@ try {
     }
     $process.Refresh()
     if ($process.HasExited) { throw "Autonomous process exited before controlled termination." }
-    Write-Host "Verified Tirion repair; Guardian has not started. Tool call: $repairToolCallId" -ForegroundColor Green
+    Write-Host "Verified Tirion repair; Guardian output has not been checkpointed. Tool call: $repairToolCallId" -ForegroundColor Green
 
     Write-Host "[4/6] Terminate the verified autonomous PID and verify saved cursor." -ForegroundColor Cyan
     $processInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $($process.Id)"
     if (!$processInfo -or $processInfo.CommandLine -notmatch "autonomous\.ts") {
         throw "PID verification failed. Refusing to terminate a process."
     }
-    Stop-Process -Id $process.Id -Force
+    & taskkill.exe /PID $process.Id /T /F | Out-Null
     Start-Sleep -Milliseconds 500
     $process.Refresh()
     if (!$process.HasExited) { throw "Process is still alive after termination." }
@@ -203,7 +212,10 @@ try {
 finally {
     if ($process) {
         $process.Refresh()
-        if (!$process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
+        if (!$process.HasExited) {
+            & taskkill.exe /PID $process.Id /T /F | Out-Null
+            Start-Sleep -Milliseconds 500
+        }
     }
     [System.IO.File]::WriteAllBytes($fixturePath, $originalFixtureBytes)
     if ($testSucceeded) {
