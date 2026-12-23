@@ -827,7 +827,11 @@ test("resumes an Omega workflow from an atomic checkpoint in a fresh runner", as
     });
 
     const saveCheckpoint = async (event: AgentWorkflowStreamEvent) => {
-      if (event.kind !== "workflow.checkpointed" || !event.checkpoint) return;
+      if (
+        event.kind !== "workflow.checkpointed" ||
+        !event.checkpoint ||
+        event.checkpoint.phase !== "after_superstep"
+      ) return;
       const temporary = checkpointFile + ".tmp";
       await writeFile(temporary, JSON.stringify(event.checkpoint), "utf8");
       await rename(temporary, checkpointFile);
