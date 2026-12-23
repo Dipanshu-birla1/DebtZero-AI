@@ -2165,9 +2165,56 @@ test("builds an evidence-backed six-hour morning report and rejects resumed time
     assert.equal(report.qualifyingSixHourRun, true);
     assert.equal(report.completedCycles, 1);
     assert.match(report.markdown, /Six-hour unattended evidence:\*\* VERIFIED/);
-    assert.match(report.markdown, /Quality Gate OK/);
-    assert.match(report.markdown, /Tirion completed/);
+    assert.match(report.markdown, /Quality Gate statuses: OK/);
+    assert.match(report.markdown, /Successful fixture repairs with passing tests: 1/);
     assert.match(report.markdown, /VERIFIED/);
+
+    const runId2 = `session-${sessionId}-cycle-2`;
+    events.splice(3, 0,
+      {
+        timestamp: "2026-12-23T00:01:00.000Z",
+        sessionId,
+        type: "cycle.started",
+        cycle: 2,
+        runId: runId2,
+        resumed: false
+      },
+      {
+        timestamp: "2026-12-23T00:01:20.000Z",
+        sessionId,
+        type: "cycle.completed",
+        cycle: 2,
+        runId: runId2,
+        workflowStatus: "succeeded"
+      }
+    );
+    const alreadyHealthyCheckpoint = {
+      phase: "after_superstep",
+      state: {
+        steps: succeededSteps,
+        nodes: {
+          inspect: checkpoint.state.nodes.inspect,
+          scout: checkpoint.state.nodes.scout,
+          repair: {
+            content: {
+              status: "already-complete",
+              repairedTests: "already-passed",
+              changedFiles: []
+            }
+          },
+          guardian: checkpoint.state.nodes.guardian,
+          report: checkpoint.state.nodes.report
+        }
+      }
+    };
+    await writeFile(
+      path.join(checkpointDirectory, runId2 + ".json"),
+      JSON.stringify(alreadyHealthyCheckpoint)
+    );
+    const multiCycleReport = await createMorningReport(sessionId, root);
+    assert.equal(multiCycleReport.qualifyingSixHourRun, true);
+    assert.match(multiCycleReport.markdown, /Already-healthy checks .*: 1/);
+    assert.match(multiCycleReport.markdown, /unverified repair evidence: 0/);
 
     const resumedEvents = [
       ...events.slice(0, 2),
