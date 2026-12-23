@@ -119,7 +119,7 @@ function cycleSummary(
     const completed = cycleEvents.find(event => event.type === "cycle.completed");
     const failed = cycleEvents.find(event => event.type === "cycle.failed");
     const runId = textValue(started?.runId, `session-${sessionId}-cycle-${cycleNumber}`);
-    const resumed = started?.resumed === true;
+    const resumed = cycleEvents.some(event => event.type === "cycle.started" && event.resumed === true);
 
     const summary: CycleSummary = {
       cycle: cycleNumber,
@@ -235,6 +235,7 @@ export async function createMorningReport(
   const hasStartEvent = events.some(event => event.type === "session.started");
   const hasCompletionEvent = events.some(event => event.type === "session.completed");
   const hasResumeEvent = events.some(event => event.type === "session.resumed");
+  const hasResumedCycle = events.some(event => event.type === "cycle.started" && event.resumed === true);
   const hasPauseEvent = events.some(event => event.type === "session.paused");
   const hasFailedCycle = events.some(event => event.type === "cycle.failed");
   const completedCycles = events.filter(event => event.type === "cycle.completed").length;
@@ -246,6 +247,7 @@ export async function createMorningReport(
     hasStartEvent &&
     hasCompletionEvent &&
     !hasResumeEvent &&
+    !hasResumedCycle &&
     !hasPauseEvent &&
     !hasFailedCycle &&
     completedCycles > 0;
@@ -269,7 +271,7 @@ export async function createMorningReport(
   const repairSummary = cycles.map(cycle =>
     `- Cycle ${cycle.cycle}: Tirion ${cycle.repairStatus}; baseline tests ${cycle.baselineTests}; repaired tests ${cycle.repairedTests}; changed files: ${cycle.changedFiles.length ? cycle.changedFiles.map(file => "`" + file + "`").join(", ") : "not recorded"}.`
   );
-  const recoverySummary = hasResumeEvent || resumedCycles > 0
+  const recoverySummary = hasResumeEvent || hasResumedCycle || resumedCycles > 0
     ? `${resumedCycles} cycle(s) resumed; ${events.filter(event => event.type === "session.resumed").length} session resume event(s) recorded.`
     : "No session or cycle resume event was recorded.";
 
@@ -277,7 +279,7 @@ export async function createMorningReport(
   if (!sessionCompleted) attention.push("The session is not completed.");
   if (!sixHoursElapsed) attention.push("The recorded session window is shorter than six hours.");
   if (!hasStartEvent || !hasCompletionEvent) attention.push("The event log is missing a session start or completion marker.");
-  if (hasResumeEvent || hasPauseEvent || hasFailedCycle) attention.push("The log records a resume, pause or failed cycle; uninterrupted unattended time is not proven.");
+  if (hasResumeEvent || hasResumedCycle || hasPauseEvent || hasFailedCycle) attention.push("The log records a resume, pause or failed cycle; uninterrupted unattended time is not proven.");
   if (cycles.some(cycle => !cycle.checkpointAvailable || !cycle.workflowStepsComplete)) {
     attention.push("At least one cycle lacks a complete, verifiable Omega checkpoint.");
   }
