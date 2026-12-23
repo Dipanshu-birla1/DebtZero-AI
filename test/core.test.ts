@@ -9,7 +9,8 @@ import {
   AgentWorkflowRunner,
   createOmega,
   defineWorkflow,
-  FileWorkflowRunStore,
+  type AgentWorkflowCheckpoint,
+  type AgentWorkflowStreamEvent,
   inputStep,
   outputStep,
   tool,
@@ -824,10 +825,7 @@ test("resumes an Omega workflow from an atomic checkpoint in a fresh runner", as
       ]
     });
 
-    const saveCheckpoint = async (event: {
-      kind: string;
-      checkpoint?: unknown;
-    }) => {
+    const saveCheckpoint = async (event: AgentWorkflowStreamEvent) => {
       if (event.kind !== "workflow.checkpointed" || !event.checkpoint) return;
       const temporary = checkpointFile + ".tmp";
       await writeFile(temporary, JSON.stringify(event.checkpoint), "utf8");
@@ -848,7 +846,7 @@ test("resumes an Omega workflow from an atomic checkpoint in a fresh runner", as
 
     const savedCheckpoint = JSON.parse(
       await readFile(checkpointFile, "utf8")
-    ) as { phase: string; nextNodeIds: string[] };
+    ) as AgentWorkflowCheckpoint;
 
     assert.equal(savedCheckpoint.phase, "after_superstep");
     assert.ok(savedCheckpoint.nextNodeIds.includes("repair"));
@@ -862,7 +860,7 @@ test("resumes an Omega workflow from an atomic checkpoint in a fresh runner", as
     const resumed = await restartedRunner.resume(
       flow.workflow,
       input,
-      { checkpoint: savedCheckpoint as never }
+      { checkpoint: savedCheckpoint }
     );
 
     assert.equal(resumed.status, "succeeded");
